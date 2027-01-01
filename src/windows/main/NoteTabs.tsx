@@ -1,4 +1,8 @@
+import { useEffect, useRef } from "react";
+import { manageNote } from "./NoteActions";
 // 标签页条 + 编辑器区域。所有打开的标签编辑器保持挂载（隐藏非激活者）。
+import { IconPlus, IconSprout } from "../../components/common/icons";
+import { useFragmentStore } from "../../stores/useFragmentStore";
 import { useNoteStore } from "../../stores/useNoteStore";
 import { ModuleSurface } from "../../components/theme/ModuleSurface";
 import { NoteEditorPane } from "./NoteEditorPane";
@@ -7,32 +11,53 @@ export function NoteTabs() {
   const openTabs = useNoteStore((s) => s.openTabs);
   const activeTabId = useNoteStore((s) => s.activeTabId);
   const activateTab = useNoteStore((s) => s.activateTab);
+  const changingPaths = useNoteStore((s) => s.changingPaths);
   const closeTab = useNoteStore((s) => s.closeTab);
 
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // 仅移动标签栏，避免浏览器同步滚动外层窗口。
+    const root = strip.current;
+    const active = root?.querySelector<HTMLElement>(".is-active");
+    if (!root || !active) return;
+    const bounds=root.getBoundingClientRect(), rect=active.getBoundingClientRect();
+    root.scrollLeft += Math.min(0,rect.left-bounds.left) + Math.max(0,rect.right-bounds.right);
+  }, [activeTabId]);
+
   return (
-    <div className="qj-tabs-root">
+    <div className="qj-tabs-root" ref={(el) => { if (el) el.inert = changingPaths; }}>
       <div className="qj-tabs-strip">
+        <div className="qj-tab-scroll" ref={strip}>
         {openTabs.map((tab) => (
           <div
             key={tab.id}
             className={`qj-tab${tab.id === activeTabId ? " is-active" : ""}`}
             title={`${tab.notebook} / ${tab.title}`}
-            onMouseDown={() => activateTab(tab.id)}
+            onContextMenu={e => {e.preventDefault(); manageNote(tab);}}
+            onMouseDown={e => {if (e.button === 0) activateTab(tab.id);}}
+            onAuxClick={e => {if (e.button === 1) void closeTab(tab.id);}}
           >
-            <span className="qj-tab-title">{tab.title}</span>
+            <button type="button" className="qj-tab-title" onClick={() => activateTab(tab.id)}
+              onDoubleClick={() => manageNote(tab)}>{tab.title}</button>
             <button
               type="button"
               className="qj-tab-close"
-              title="关闭标签"
-              onMouseDown={(e) => {
-                e.stopPropagation();
-                closeTab(tab.id);
-              }}
+              title="关闭标签 (Ctrl+W)"
+              aria-label={"关闭 " + tab.title}
+              onMouseDown={e => e.stopPropagation()}
+              onClick={() => void closeTab(tab.id)}
             >
               ×
             </button>
           </div>
         ))}
+        <button className="qj-tab-tool" title="新建笔记" onClick={() => void useNoteStore.getState().createNote()}>
+          <IconPlus size={16} />
+        </button>
+        </div>
+        <button className="qj-tab-tool" title="新建碎片" onClick={() => void useFragmentStore.getState().newFragment()}>
+          <IconSprout size={17} />
+        </button>
       </div>
       <ModuleSurface module="editor" className="qj-tabs-body">
         {openTabs.length === 0 && (

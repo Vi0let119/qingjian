@@ -7,11 +7,45 @@
 //! - theme/     主题模型与状态（加载/应用/广播/窗口效果）
 
 mod commands;
+#[cfg(windows)]
+mod instance;
 mod state;
 mod storage;
 mod theme;
 
 use tauri::Manager;
+
+// 快捷键、重复启动和引导窗口共用相同的创建流程。
+fn open_fragment(app: &tauri::AppHandle, boot: bool) -> tauri::Result<()> {
+    let label = if boot { "fragment-boot".to_owned() } else { format!("fragment-{}", uuid::Uuid::new_v4()) };
+    let title = if boot { "新增碎片".to_owned() } else { format!("碎片 · {}", chrono::Local::now().format("%H:%M")) };
+    let effect = app.state::<state::AppState>().theme.get().window.effect;
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app, label, tauri::WebviewUrl::App("fragment.html".into()),
+    )
+    .title(title)
+    .inner_size(380.0, 320.0)
+    .min_inner_size(300.0, 200.0)
+    .transparent(effect != "none");
+    if boot {
+        builder = builder.center();
+    }
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone())?;
+    }
+    let window = builder.build()?;
+    if let Err(e) = theme::apply_window_effect(&window, &effect) {
+        eprintln!("[qj] 碎片窗口效果失败: {e}");
+    }
+    let _ = window.set_focus();
+    Ok(())
+}
+
+// Windows 的 WebView 创建命令必须在主线程外执行。
+#[tauri::command]
+async fn new_fragment(app: tauri::AppHandle) -> Result<(), String> {
+    open_fragment(&app, false).map_err(|e| e.to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -24,9 +58,15 @@ pub fn run() {
         );
     }
 
+    let context = tauri::generate_context!();
+    storage::paths::configure_profile(&context.config().identifier);
+    #[cfg(windows)]
+    let Some(instance) = instance::Instance::acquire(&storage::paths::data_dir().expect("数据目录不可用"))
+        .expect("检查轻笺运行状态失败") else { return };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             // 首次启动建好数据目录结构与默认笔记本；清理崩溃遗留的原子写临时文件
             storage::paths::ensure_dirs().map_err(|e| std::io::Error::other(e))?;
             storage::paths::cleanup_temp_files();
@@ -43,10 +83,6 @@ pub fn run() {
                     eprintln!("[qj] 窗口 {label} 应用主题效果失败（回退纯色）: {e}");
                 }
             }
-            // JS 创建的碎片/设置窗口在创建时由前端按主题传 windowEffects
-
-            // 窗口图标：JS 创建的窗口不继承应用图标（任务栏会显示空白方块），
-            // 由前端在创建后调 windowIcon.ts 的 applyWindowIcon() 显式 setIcon。
 
             // 按通用设置决定启动界面：主界面 或 新增碎片窗口（缺省 → 碎片窗口）
             let mut settings = commands::theme::settings_get().unwrap_or_default();
@@ -64,21 +100,10 @@ pub fn run() {
                 let _ = main.set_focus();
             } else {
                 // 主窗口保持隐藏（前端"进入主界面"按钮负责 show），启动一个碎片窗口
-                let frag = tauri::WebviewWindowBuilder::new(
-                    app,
-                    "fragment-boot",
-                    tauri::WebviewUrl::App("fragment.html".into()),
-                )
-                .title("新增碎片")
-                .inner_size(380.0, 320.0)
-                .min_inner_size(300.0, 200.0)
-                .center()
-                .build()
-                .map_err(|e| std::io::Error::other(format!("创建启动碎片窗口失败: {e}")))?;
-                if let Err(e) = theme::apply_window_effect(&frag, &effect) {
-                    eprintln!("[qj] 启动碎片窗口应用主题效果失败（回退纯色）: {e}");
-                }
+                open_fragment(app.handle(), true)?;
             }
+            #[cfg(windows)]
+            instance.listen(app.handle().clone());
             Ok(())
         })
         // 全局窗口事件钩子（对所有窗口生效，含 JS 创建）：
@@ -88,11 +113,7 @@ pub fn run() {
                 let label = window.label().to_string();
                 let handle = window.app_handle();
                 let app_state = handle.state::<state::AppState>();
-                if let Err(e) = commands::daily::daily_unregister_by_label(&label, &app_state) {
-                    eprintln!("[qj] 注销碎片会话失败 ({label}): {e}");
-                } else {
-                    commands::daily::broadcast_daily_changed(handle);
-                }
+                app_state.daily.unregister_by_label(&label);
                 // 零可见窗口守卫：隐藏主窗口（碎片启动模式）不算存活窗口，
                 // 否则关掉碎片后进程残留、无任何界面可回到
                 let any_visible = handle
@@ -132,9 +153,9 @@ pub fn run() {
             commands::attachments::delete_attachment,
             commands::attachments::read_file_as_data_uri,
             commands::attachments::read_external_file_bytes,
+            new_fragment,
             commands::daily::daily_register,
             commands::daily::daily_save,
-            commands::daily::daily_unregister,
             commands::daily::daily_read,
             commands::daily::daily_list_days,
             commands::daily::daily_delete_day,
@@ -149,6 +170,6 @@ pub fn run() {
             commands::theme::settings_get,
             commands::theme::settings_set,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("轻笺启动失败");
 }

@@ -16,6 +16,12 @@ export interface NoteMeta {
   createdAt: number;
 }
 
+export interface FragmentSession {
+  sectionId: string;
+  content: string;
+  absPath: string;
+}
+
 export interface NoteRead {
   content: string;
   absPath: string;
@@ -41,6 +47,7 @@ export interface AppSettings {
   startupWindow?: "main" | "fragment" | null;
   /** 界面字体缩放（CSS zoom 倍率，1.0 = 标准，缺省值） */
   uiFontScale?: number | null;
+  favoriteThemes?: string[] | null;
   /** 气泡视图背景波纹参数（缺省 = 用前端 WAVE_DEFAULTS） */
   bubbleWave?: Partial<WaveSettings> | null;
   /** 书写行间距倍率（1.0 = 标准，缺省值） */
@@ -65,7 +72,7 @@ export const api = {
   listNotebooks: () => invoke<NotebookInfo[]>("list_notebooks"),
   createNotebook: (name: string) => invoke<void>("create_notebook", { name }),
   renameNotebook: (oldName: string, newName: string) =>
-    invoke<void>("rename_notebook", { oldName, newName }),
+    invoke<string>("rename_notebook", { oldName, newName }),
   deleteNotebook: (name: string) => invoke<void>("delete_notebook", { name }),
 
   // 笔记
@@ -74,7 +81,7 @@ export const api = {
   readNote: (notebook: string, fileName: string) =>
     invoke<NoteRead>("read_note", { notebook, fileName }),
   saveNote: (notebook: string, fileName: string, content: string) =>
-    invoke<void>("save_note", { notebook, fileName, content }),
+    invoke<number>("save_note", { notebook, fileName, content }),
   renameNote: (notebook: string, oldFile: string, newTitle: string) =>
     invoke<NoteMeta>("rename_note", { notebook, oldFile, newTitle }),
   deleteNote: (notebook: string, fileName: string) =>
@@ -100,11 +107,10 @@ export const api = {
   readExternalFileBytes: (path: string) => invoke<number[]>("read_external_file_bytes", { path }),
 
   // 每日碎片
-  dailyRegister: (day: string, windowLabel: string) =>
-    invoke<string>("daily_register", { day, windowLabel }),
+  newFragment: () => invoke<void>("new_fragment"),
+  dailyRegister: () => invoke<FragmentSession>("daily_register"),
   dailySave: (sectionId: string, content: string) =>
     invoke<void>("daily_save", { sectionId, content }),
-  dailyUnregister: (sectionId: string) => invoke<void>("daily_unregister", { sectionId }),
   dailyRead: (day: string) => invoke<{ content: string; absPath: string }>("daily_read", { day }),
   dailyListDays: () => invoke<string[]>("daily_list_days"),
   dailyDeleteDay: (day: string) => invoke<void>("daily_delete_day", { day }),
@@ -129,6 +135,7 @@ export const api = {
 // ---------- 主题类型（与 Rust theme/model.rs 对齐） ----------
 
 export interface ThemeConfig {
+  appearance?: import("./appearance").Appearance;
   version: number;
   name: string;
   base: "light" | "dark";

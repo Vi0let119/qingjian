@@ -1,6 +1,6 @@
 // 中部笔记列表：搜索 + 新建 + 重命名/删除（按更新时间倒序）。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNoteStore } from "../../stores/useNoteStore";
+import { selectActiveNotes, useNoteStore } from "../../stores/useNoteStore";
 import { confirmAction } from "../../lib/confirm";
 import { IconPencil, IconPlus, IconTrash } from "../../components/common/icons";
 import { debounce } from "../../lib/debounce";
@@ -37,7 +37,7 @@ function formatTime(ts: number): string {
 }
 
 export function NoteList() {
-  const notes = useNoteStore((s) => s.notes);
+  const notes = useNoteStore(selectActiveNotes);
   const activeNotebook = useNoteStore((s) => s.activeNotebook);
   const openTabs = useNoteStore((s) => s.openTabs);
   const activeTabId = useNoteStore((s) => s.activeTabId);
@@ -45,8 +45,6 @@ export function NoteList() {
   const openNote = useNoteStore((s) => s.openNote);
   const renameNote = useNoteStore((s) => s.renameNote);
   const deleteNote = useNoteStore((s) => s.deleteNote);
-  const renameNoteInList = useNoteStore((s) => s.renameNoteInList);
-  const deleteNoteInList = useNoteStore((s) => s.deleteNoteInList);
 
   const [query, setQuery] = useState("");
   const [editingFile, setEditingFile] = useState<string | null>(null);
@@ -127,10 +125,7 @@ export function NoteList() {
     setEditingFile(null);
     setEditValue("");
     if (!title || !activeNotebook) return;
-    const tabId = tabIdOf(fileName);
-    const tab = openTabs.find((t) => t.id === tabId);
-    if (tab) void renameNote(tabId, title);
-    else void renameNoteInList(fileName, title);
+    void renameNote(activeNotebook, fileName, title);
   };
 
   return (
@@ -242,8 +237,7 @@ export function NoteList() {
                       onClick={(e) => {
                         e.stopPropagation();
                         confirmAction(`删除笔记「${note.title}」？`, () => {
-                          if (isOpen) void deleteNote(tabId);
-                          else void deleteNoteInList(note.fileName);
+                          if (activeNotebook) void deleteNote(activeNotebook, note.fileName);
                         });
                       }}
                     >

@@ -1,0 +1,5 @@
+@import "./base.css";
+@import "../components/theme/color-picker.css";
+@import "../windows/settings/settings.css";
+@import "../windows/settings/appearance-panel.css";
+@import "./appearance.css";

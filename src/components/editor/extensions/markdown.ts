@@ -125,7 +125,7 @@ export function rewriteImageSrcs(editor: Editor, mapSrc: (src: string) => string
     }
   });
   if (tr.docChanged) {
-    editor.view.dispatch(tr);
+    editor.view.dispatch(tr.setMeta("addToHistory", false));
   }
 }
 
@@ -138,9 +138,9 @@ export function serializeMarkdown(
   editor: Editor,
   mapImageSrc?: (src: string) => string
 ): string {
-  let doc = editor.state.doc;
+  const tr = editor.state.tr;
+  let doc = tr.doc;
   if (mapImageSrc) {
-    const tr = editor.state.tr;
     doc.descendants((node, pos) => {
       if (node.type.name === "image" && typeof node.attrs.src === "string") {
         const next = mapImageSrc(node.attrs.src);
@@ -176,7 +176,7 @@ export function serializeMarkdown(
   // 否则空笔记会存成一个只有 qjblank 的文件。
   const hasText = doc.textContent.trim().length > 0;
   if (blankRanges.length && hasText) {
-    const tr = editor.state.tr;
+    // 继承前面的图片路径转换，避免同时存在空段和图片时把 data URI 写进文件。
     // 从后往前替换，避免位置偏移
     for (const r of [...blankRanges].reverse()) {
       tr.replaceWith(r.from, r.to, editor.schema.text(BLANK_MARK));

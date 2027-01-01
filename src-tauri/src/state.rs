@@ -1,5 +1,5 @@
 //! 应用全局状态。
-//! - DailyState：碎片 section store + label→id 映射（M4）
+//! - DailyState：按窗口管理碎片会话和每日文件
 //! - ThemeState：主题配置 + 应用/广播（M5）
 
 use crate::storage::section_store::DailyState;

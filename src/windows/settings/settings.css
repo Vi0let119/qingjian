@@ -24,7 +24,7 @@
   align-items: center;
   gap: 14px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--qj-border);
+  border-bottom: var(--qj-edge);
   flex-shrink: 0;
 }
 
@@ -49,7 +49,7 @@
 
 .qj-settings-message {
   position: fixed;
-  top: 60px;
+  bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
   background: var(--qj-primary);
@@ -66,7 +66,7 @@
 .qj-settings-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 290px 1fr;
+  grid-template-columns: minmax(0, .88fr) minmax(0, 1fr);
   /* 关键：行高不随内容膨胀（minmax(0,1fr)），否则列随内容长高、
      底部被裁且无滚动（ch==sh 无内容可滚） */
   grid-template-rows: minmax(0, 1fr);
@@ -80,7 +80,7 @@
 }
 
 .qj-settings-col + .qj-settings-col {
-  border-left: 1px solid var(--qj-border);
+  border-left: var(--qj-edge);
 }
 
 .qj-settings-section {
@@ -97,84 +97,11 @@
   letter-spacing: 0.06em;
 }
 
-.qj-settings-section h3::before {
-  content: "";
-  width: 3px;
-  height: 14px;
-  border-radius: 2px;
-  background: var(--qj-accent);
-}
-
 .qj-settings-note {
   margin: 8px 0 0;
   font-size: 11.5px;
   color: var(--qj-text-secondary);
   line-height: 1.7;
-}
-
-/* 预设卡片 */
-.qj-preset-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.qj-preset-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 15px;
-  border: 1px solid var(--qj-border);
-  border-radius: 14px;
-  cursor: pointer;
-  transition: border-color 0.18s var(--qj-ease), box-shadow 0.18s var(--qj-ease),
-    transform 0.12s var(--qj-ease);
-}
-
-.qj-preset-card:hover {
-  border-color: var(--qj-primary);
-  transform: translateY(-1px);
-  box-shadow: var(--qj-shadow);
-}
-
-.qj-preset-card.is-active {
-  border-color: var(--qj-primary);
-  box-shadow: 0 0 0 1px var(--qj-primary);
-}
-
-.qj-preset-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.qj-preset-colors {
-  display: flex;
-  gap: 7px;
-  flex-shrink: 0;
-}
-
-/* 用户方案删除按钮 */
-.qj-preset-del {
-  display: inline-flex;
-  align-items: center;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 6px;
-  color: var(--qj-text-secondary);
-  opacity: 0;
-  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-
-.qj-preset-card:hover .qj-preset-del {
-  opacity: 1;
-}
-
-.qj-preset-del:hover {
-  background: var(--qj-primary-soft);
-  color: var(--qj-danger);
 }
 
 /* 保存方案输入行 */
@@ -191,14 +118,6 @@
 
 .qj-scheme-save-btn {
   margin-top: 10px;
-}
-
-.qj-preset-colors i {
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
-  border: 1px solid rgba(43, 43, 40, 0.12);
-  box-shadow: 0 1px 3px rgba(43, 43, 40, 0.08);
 }
 
 /* 窗口效果 */

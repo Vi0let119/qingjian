@@ -1,0 +1,5 @@
+/* 构建时各入口的 CSS 可能分包。显式固定基础样式、组件样式、外观规则的层叠顺序。 */
+@import "./global.css";
+@import "./refinement.css";
+@import "./paper.css";
+@import "../components/theme/module-surface.css";

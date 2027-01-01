@@ -4,14 +4,17 @@
  * 移植自 wave-field/wave-field.js（SnowLuma 控制台登录页动效），
  * 改为 TypeScript 并收紧类型；算法与默认值与参考实现保持一致。
  *
- * 设计上只负责几何与描边，**颜色交给 CSS**（`stroke: currentColor`），
+ * 设计上只负责几何与描边，**颜色交给 CSS**，
  * 因此在任何主题里都能直接套用。
  *
  * @example
- *   const field = new WaveField(svgElement);
+ *   const field = new WaveField(canvasElement);
  *   field.setOptions({ columnGap: 16 });
  *   field.destroy();
  */
+
+export const RIPPLE_DURATION = 780;
+export const RIPPLE_SPEED = .62; // px/ms
 
 /** 参数字段类型（不带字面量，供 Partial<> 使用）。 */
 export interface WaveFieldOptionFields {
@@ -31,7 +34,6 @@ export interface WaveFieldOptionFields {
   pointerMaxOffset: number;
   pointerDamping: number;
   pointerEase: number;
-  mergePaths: boolean;
   respectReducedMotion: boolean;
   pointerTarget: EventTarget | null;
 }
@@ -73,11 +75,6 @@ export const DEFAULT_OPTIONS: Readonly<WaveFieldOptionFields> = Object.freeze({
   /** 指针位置跟随的平滑系数（0–1，越大越跟手）。 */
   pointerEase: 0.1,
 
-  /**
-   * true = 所有线条合并进单个 <path>（每帧 1 次属性写入，推荐）。
-   * false = 每条线一个 <path>（便于单独控制某条线）。
-   */
-  mergePaths: true,
   /** 遵循 prefers-reduced-motion：为真时该媒体查询命中则静止为静态波纹。 */
   respectReducedMotion: true,
   /** 指针事件的来源，默认 window（适合铺满视口的背景层）。 */
@@ -213,7 +210,7 @@ export function computeGrid(
   return { lineCount, pointsPerLine, baseX, baseY };
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
+
 
 function reduceQuery(): MediaQueryList | null {
   return typeof window !== "undefined" && window.matchMedia
@@ -235,9 +232,10 @@ interface PointerState {
   init: boolean;
 }
 
-/** 把波场挂到指定的 <svg> 上（它会负责往 svg 里塞 <path>）。 */
+/** 波场几何直接写入画布，省去逐帧拼接、解析 SVG 路径。 */
 export class WaveField {
-  readonly #svg: SVGSVGElement;
+  readonly #ctx: CanvasRenderingContext2D;
+  readonly #theme: MutationObserver;
   readonly #host: HTMLElement;
   #opts: WaveFieldOptions;
   readonly #perlin: Perlin;
@@ -254,8 +252,7 @@ export class WaveField {
   #velX: Float32Array = new Float32Array(0);
   #velY: Float32Array = new Float32Array(0);
 
-  #paths: SVGPathElement[] = [];
-  #parts: string[] = [];
+  #pulse: {x:number; y:number; at:number} | null = null;
   #raf = 0;
   #enabled = true;
   #destroyed = false;
@@ -266,14 +263,18 @@ export class WaveField {
   #onMqChange: (() => void) | null = null;
   #onPointerMove: ((e: PointerEvent) => void) | null = null;
 
-  #p: PointerState = { x: -10, y: 0, sx: 0, sy: 0, lx: 0, ly: 0, v: 0, vs: 0, a: 0, init: false };
+  #p: PointerState = { x: 0, y: 0, sx: 0, sy: 0, lx: 0, ly: 0, v: 0, vs: 0, a: 0, init: false };
 
-  constructor(svg: SVGSVGElement, options: WaveFieldPatch = {}) {
-    if (!svg || svg.namespaceURI !== SVG_NS) {
-      throw new TypeError("[WaveField] 需要一个 <svg> 元素作为挂载点");
-    }
-    this.#svg = svg;
-    this.#host = (svg.parentElement as HTMLElement) || svg;
+  constructor(canvas: HTMLCanvasElement, options: WaveFieldPatch = {}) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("画布初始化失败");
+    this.#ctx = ctx;
+    this.#host = canvas.parentElement ?? canvas;
+    this.#theme = new MutationObserver(() => {
+      ctx.strokeStyle = getComputedStyle(canvas).color;
+      if (!this.#isAnimating()) this.#paint();
+    });
+    this.#theme.observe(document.documentElement,{attributes:true,attributeFilter:["style","data-base"]});
     this.#opts = { ...DEFAULT_OPTIONS, ...options };
     this.#perlin = new Perlin();
 
@@ -287,6 +288,11 @@ export class WaveField {
     this.#bindReducedMotion();
     this.#measure();
     this.#start();
+  }
+
+  /** 和高光环使用同一个时钟，波峰经过时推开背景线。 */
+  pulse(x: number, y: number, at: number): void {
+    if (this.#isAnimating()) this.#pulse = {x,y,at};
   }
 
   /** 当前是否在跑（false = 停在静态波纹）。 */
@@ -322,7 +328,7 @@ export class WaveField {
     if (!this.#isAnimating()) this.#drawStatic();
   }
 
-  /** 拆干净：停帧、解绑事件、清空 svg。 */
+  /** 拆干净：停帧、解绑事件、清空画布。 */
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
@@ -337,9 +343,8 @@ export class WaveField {
       target?.removeEventListener?.("pointermove", this.#onPointerMove as EventListener);
     }
     if (this.#onMqChange) this.#mq?.removeEventListener?.("change", this.#onMqChange);
-    for (const p of this.#paths) p.remove();
-    this.#paths = [];
-    this.#parts = [];
+    this.#theme.disconnect();
+    this.#ctx.clearRect(0,0,this.#lastW,this.#lastH);
   }
 
   // —— 内部 ——
@@ -365,6 +370,7 @@ export class WaveField {
 
     // 用 clientX/clientY 再减容器 rect：原版用 pageX/pageY，页面一滚动就会错位
     this.#onPointerMove = (e: PointerEvent) => {
+      if (!this.#isAnimating()) return;
       const r = this.#host.getBoundingClientRect();
       this.#p.x = e.clientX - r.left;
       this.#p.y = e.clientY - r.top;
@@ -388,10 +394,19 @@ export class WaveField {
     if (w === this.#lastW && h === this.#lastH && this.#count) return; // 尺寸没变，别重建
     this.#lastW = w;
     this.#lastH = h;
-    this.#svg.style.width = `${w}px`;
-    this.#svg.style.height = `${h}px`;
+    const ctx=this.#ctx;
+    const scale=Math.min(1.5,window.devicePixelRatio || 1);
+    ctx.canvas.width=Math.round(w*scale);
+    ctx.canvas.height=Math.round(h*scale);
+    ctx.setTransform(scale,0,0,scale,0,0);
+    ctx.strokeStyle=getComputedStyle(ctx.canvas).color;
+    ctx.lineJoin="round";
 
-    const grid = computeGrid(w, h, this.#opts);
+    // 给上下两端也留出扰动余量，指针扫过边缘时不露线头。
+    const grid = computeGrid(w, h, {
+      ...this.#opts,
+      marginY: Math.max(this.#opts.marginY, 2*(this.#opts.amplitudeY+this.#opts.pointerMaxOffset)),
+    });
     const n = grid.baseX.length;
     this.#lineCount = grid.lineCount;
     this.#pointsPerLine = grid.pointsPerLine;
@@ -405,20 +420,8 @@ export class WaveField {
     this.#velX = new Float32Array(n);
     this.#velY = new Float32Array(n);
 
-    this.#buildPaths();
     if (!this.#isAnimating()) this.#drawStatic();
   };
-
-  #buildPaths(): void {
-    for (const p of this.#paths) p.remove();
-    this.#paths = [];
-    const wanted = this.#opts.mergePaths ? 1 : this.#lineCount;
-    for (let i = 0; i < wanted; i++) {
-      const path = document.createElementNS(SVG_NS, "path");
-      this.#svg.appendChild(path);
-      this.#paths.push(path);
-    }
-  }
 
   #start(): void {
     cancelAnimationFrame(this.#raf);
@@ -428,8 +431,13 @@ export class WaveField {
       this.#drawStatic();
       return;
     }
+    // 保留未满一帧的余量，避免在 144Hz 屏上每三帧才更新一次。
+    const interval = 1000 / 60;
+    let next = 0;
     const tick = (ts: number) => {
       this.#raf = requestAnimationFrame(tick);
+      if (ts + .5 < next || document.hidden) return;
+      next = (ts - next >= interval ? ts : next) + interval;
       this.#step(ts);
       this.#paint();
     };
@@ -445,13 +453,13 @@ export class WaveField {
     p.sy += (p.y - p.sy) * o.pointerEase;
     const dx = p.x - p.lx;
     const dy = p.y - p.ly;
-    const speed = Math.hypot(dx, dy);
+    const speed = p.init ? Math.hypot(dx, dy) : 0;
     p.v = speed;
     p.vs += (speed - p.vs) * 0.1;
     if (p.vs > 100) p.vs = 100;
     p.lx = p.x;
     p.ly = p.y;
-    p.a = Math.atan2(dy, dx);
+    if (speed > .01) p.a = Math.atan2(dy, dx);
 
     const {
       amplitudeX, amplitudeY, angleScale, noiseScaleX, noiseScaleY,
@@ -463,6 +471,9 @@ export class WaveField {
     const sinA = Math.sin(p.a);
     const radius = Math.max(pointerRadius, p.vs);
     const forceScale = radius * p.vs * pointerStrength;
+    const pulse = this.#pulse;
+    const age = pulse ? Math.max(0,ts-pulse.at) : 0;
+    if (age >= RIPPLE_DURATION) this.#pulse = null;
 
     for (let i = 0; i < this.#count; i++) {
       const bx = this.#baseX[i];
@@ -479,8 +490,20 @@ export class WaveField {
       this.#waveX[i] = Math.cos(n) * amplitudeX;
       this.#waveY[i] = Math.sin(n) * amplitudeY;
 
-      const ddx = bx - p.sx;
-      const ddy = by - p.sy;
+      if (pulse && age < RIPPLE_DURATION) {
+        const x = bx + this.#waveX[i] - pulse.x;
+        const y = by + this.#waveY[i] - pulse.y;
+        const d = Math.sqrt(x*x+y*y);
+        const delta = (d - age * RIPPLE_SPEED) / 46;
+        if (d > 0 && Math.abs(delta) < 1) {
+          const push = -14 * Math.sin(Math.PI * delta) * (1-Math.abs(delta)) * (1-age/RIPPLE_DURATION) / d;
+          this.#waveX[i] += x * push;
+          this.#waveY[i] += y * push;
+        }
+      }
+
+      const ddx = bx + this.#waveX[i] - p.sx;
+      const ddy = by + this.#waveY[i] - p.sy;
       const dist = Math.sqrt(ddx * ddx + ddy * ddy);
       if (dist < radius) {
         const falloff = 1 - dist / radius;
@@ -507,6 +530,9 @@ export class WaveField {
 
   /** 时间冻结时用：只算噪声，不含指针扰动。 */
   #drawStatic(): void {
+    this.#pulse = null;
+    this.#p.init = false;
+    this.#p.vs = 0;
     const o = this.#opts;
     for (let i = 0; i < this.#count; i++) {
       const n =
@@ -522,52 +548,22 @@ export class WaveField {
     this.#paint();
   }
 
-  /** 把点写成 path 的 d。合并模式下一帧只写一次属性。 */
   #paint(): void {
-    const rows = this.#pointsPerLine;
-    const tailIndex = rows - 1;
-    const parts = this.#parts;
-    parts.length = 0;
-
-    if (this.#opts.mergePaths) {
-      const path = this.#paths[0];
-      if (!path) return;
-      for (let c = 0; c < this.#lineCount; c++) {
-        const base = c * rows;
-        for (let r = 0; r < rows; r++) {
-          const i = base + r;
-          const x = Math.round((this.#baseX[i] + this.#waveX[i]) * 10) / 10;
-          // 每条线的最后一个点不吃指针位移：不然线头会被扯出尖角
-          const y =
-            r === tailIndex
-              ? Math.round((this.#baseY[i] + this.#waveY[i]) * 10) / 10
-              : Math.round((this.#baseY[i] + this.#waveY[i] + this.#offY[i]) * 10) / 10;
-          const xx =
-            r === tailIndex
-              ? x
-              : Math.round((this.#baseX[i] + this.#waveX[i] + this.#offX[i]) * 10) / 10;
-          parts.push(r === 0 ? `M${xx} ${y}` : `L${xx} ${y}`);
-        }
-      }
-      path.setAttribute("d", parts.join(""));
-      return;
+    const ctx=this.#ctx;
+    ctx.clearRect(0,0,this.#lastW,this.#lastH);
+    ctx.beginPath();
+    let prevX=0, prevY=0;
+    for (let i=0; i<this.#count; i++) {
+      const x=this.#baseX[i]+this.#waveX[i]+this.#offX[i];
+      const y=this.#baseY[i]+this.#waveY[i]+this.#offY[i];
+      const row=i % this.#pointsPerLine;
+      if (row===0) ctx.moveTo(x,y);
+      else if (row===this.#pointsPerLine-1) ctx.lineTo(x,y);
+      else ctx.quadraticCurveTo(prevX,prevY,(prevX+x)/2,(prevY+y)/2);
+      prevX=x;
+      prevY=y;
     }
-
-    // 一条线一个 path
-    for (let c = 0; c < this.#lineCount; c++) {
-      const path = this.#paths[c];
-      if (!path) continue;
-      parts.length = 0;
-      const base = c * rows;
-      for (let r = 0; r < rows; r++) {
-        const i = base + r;
-        const tail = r === tailIndex;
-        const xx = Math.round((this.#baseX[i] + this.#waveX[i] + (tail ? 0 : this.#offX[i])) * 10) / 10;
-        const yy = Math.round((this.#baseY[i] + this.#waveY[i] + (tail ? 0 : this.#offY[i])) * 10) / 10;
-        parts.push(r === 0 ? `M${xx} ${yy}` : `L${xx} ${yy}`);
-      }
-      path.setAttribute("d", parts.join(""));
-    }
+    ctx.stroke();
   }
 }
 

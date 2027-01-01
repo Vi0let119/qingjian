@@ -7,19 +7,22 @@ import { useEffect, useRef } from "react";
 import { WaveField } from "../../lib/waveField";
 import { toWaveFieldOptions, type WaveSettings } from "../../lib/waveSettings";
 
+import type { RippleSpec } from "./RippleLayer";
+
 interface WaveLayerProps {
+  ripple: RippleSpec | null;
   settings: WaveSettings;
 }
 
-export function WaveLayer({ settings }: WaveLayerProps) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
+export function WaveLayer({ settings, ripple }: WaveLayerProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fieldRef = useRef<WaveField | null>(null);
 
   // 只在挂载时建实例；后续参数变化走 setOptions，避免每帧重挂
   useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const field = new WaveField(svg, toWaveFieldOptions(settings));
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const field = new WaveField(canvas, toWaveFieldOptions(settings));
     fieldRef.current = field;
     return () => {
       field.destroy();
@@ -37,9 +40,13 @@ export function WaveLayer({ settings }: WaveLayerProps) {
     field.setEnabled(settings.enabled);
   }, [settings]);
 
+  useEffect(() => {
+    if (ripple) fieldRef.current?.pulse(ripple.x, ripple.y, ripple.at);
+  }, [ripple]);
+
   return (
     <div className="qj-wave-layer" aria-hidden="true">
-      <svg ref={svgRef} className="qj-wave-svg" />
+      <canvas ref={canvasRef} className="qj-wave-canvas" />
     </div>
   );
 }

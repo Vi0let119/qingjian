@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutBubbles, BUBBLE_VISUAL_SCALE, type BubbleItem } from "./BubbleCanvas";
+import { pageCapacity, zoomAt, layoutBubbles, BUBBLE_VISUAL_SCALE, type BubbleItem } from "./BubbleCanvas";
 
 function makeItems(sizes: number[]): BubbleItem[] {
   return sizes.map((size, i) => ({
@@ -10,8 +10,7 @@ function makeItems(sizes: number[]): BubbleItem[] {
   }));
 }
 
-/** 任意两气泡的圆心距必须 ≥ 视觉半径和（渲染时放大了 1.3 倍，测试必须按视觉尺寸校验，
- * 否则布局通过了、实际却互相压住） */
+/** 以实际渲染直径检查所有气泡对。 */
 function minGapOk(placed: Array<{ x: number; y: number; size: number }>) {
   for (let i = 0; i < placed.length; i++) {
     for (let j = i + 1; j < placed.length; j++) {
@@ -48,9 +47,33 @@ describe("气泡排布", () => {
     for (const b of out) {
       expect(b.x - b.size / 2).toBeGreaterThanOrEqual(-1);
       expect(b.x + b.size / 2).toBeLessThanOrEqual(view.w + 1);
-      // 纵向要考虑 0.82 压扁，留出面包屑高度
       expect(b.y - b.size / 2).toBeGreaterThanOrEqual(-1);
       expect(b.y + b.size / 2).toBeLessThanOrEqual(view.h + 1);
+    }
+  });
+
+  it("最小窗口到宽屏内，满页和尾页均不重叠，标题留有空间", () => {
+    for (const view of [{w:800,h:560},{w:1100,h:720},{w:1920,h:1080}]) {
+      for(let n=1;n<=pageCapacity(view);n++) {
+        const placed=layoutBubbles(makeItems(Array.from({length:n},(_,i)=>i%2?168:92)),view);
+        expect(minGapOk(placed).ok).toBe(true);
+        for (const b of placed) {
+          expect(b.size).toBeGreaterThanOrEqual(84);
+          expect(Math.abs(b.x-view.w/2)+b.size/2).toBeLessThanOrEqual(view.w/2-28);
+          expect(Math.abs(b.y-view.h/2)+b.size/2).toBeLessThanOrEqual(view.h/2-64);
+        }
+      }
+    }
+  });
+
+  it("连续缩放保持鼠标锚点并限制倍率", () => {
+    let c={x:-23,y:52,z:1};
+    for(const delta of [-120,-5000,80,4000]) {
+      c=zoomAt(c,431,290,delta);
+      expect((431-c.x)/c.z).toBeCloseTo(454);
+      expect((290-c.y)/c.z).toBeCloseTo(238);
+      expect(c.z).toBeGreaterThanOrEqual(.6);
+      expect(c.z).toBeLessThanOrEqual(2);
     }
   });
 

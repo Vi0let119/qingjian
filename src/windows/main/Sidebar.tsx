@@ -1,6 +1,8 @@
+import { manageNote } from "./NoteActions";
 // 左侧导航栏：应用头 + 笔记本树 + 底部植物点缀（M4 加入每日碎片入口）。
 import { useRef, useState } from "react";
 import { useNoteStore } from "../../stores/useNoteStore";
+import { useWsMode } from "../../stores/useWsMode";
 import { useFragmentStore } from "../../stores/useFragmentStore";
 import { confirmAction } from "../../lib/confirm";
 import { openSettingsWindow } from "./openSettings";
@@ -28,13 +30,11 @@ export function Sidebar() {
   useWheelScroll(notebookListRef);
   const notebooks = useNoteStore((s) => s.notebooks);
   const activeNotebook = useNoteStore((s) => s.activeNotebook);
-  const selectNotebook = useNoteStore((s) => s.selectNotebook);
   // 侧栏树：展开状态 + 各本笔记缓存 + 当前打开的标签
   const expandedNotebooks = useNoteStore((s) => s.expandedNotebooks);
   const notesByNotebook = useNoteStore((s) => s.notesByNotebook);
   const toggleNotebookExpanded = useNoteStore((s) => s.toggleNotebookExpanded);
   const openNote = useNoteStore((s) => s.openNote);
-  const createNote = useNoteStore((s) => s.createNote);
   const activeTabId = useNoteStore((s) => s.activeTabId);
   const createNotebook = useNoteStore((s) => s.createNotebook);
   const renameNotebook = useNoteStore((s) => s.renameNotebook);
@@ -64,32 +64,11 @@ export function Sidebar() {
       <header className="qj-sidebar-header">
         <span className="qj-logo">
           <svg className="qj-logo-leaf" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 21 C 12 15 14 10 19 7 C 19 12 17 17 12 21 Z" fill="currentColor" />
-            <path
-              d="M12 21 C 12 16 10 12 5 10 C 6 15 8 18 12 21 Z"
-              fill="currentColor"
-              opacity="0.55"
-            />
+            <path d="M5 19C2 7 14 6 21 3c0 12-5 19-16 16" fill="currentColor" />
+            <path d="M3 22Q7 14 16 9" stroke="var(--qj-side)" fill="none" strokeWidth="1.5"/>
+            <path d="M2 22l3-4" stroke="currentColor" />
           </svg>
           轻笺
-        </span>
-        <span className="qj-sidebar-header-actions">
-          <button
-            type="button"
-            className="qj-sidebar-icon-btn"
-            title="主题设置"
-            onClick={() => void openSettingsWindow()}
-          >
-            <IconGear size={16} />
-          </button>
-          <button
-            type="button"
-            className="qj-sidebar-add"
-            title={`在当前笔记本「${activeNotebook ?? "inbox"}」新建笔记（Ctrl+N）`}
-            onClick={() => void createNote()}
-          >
-            <IconPlus size={14} />
-          </button>
         </span>
       </header>
 
@@ -168,8 +147,6 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* 笔记本区标题：新建笔记本的入口放在这里，
-          和顶部"新建笔记"分开，避免两个加号分不清 */}
       <div className="qj-nb-section-head">
         <span>笔记本</span>
         <button
@@ -193,13 +170,7 @@ export function Sidebar() {
             onMouseDown={() => {
               // 碎片浏览视图中点笔记本 → 直接回到笔记模块，无需先"返回笔记"
               useFragmentStore.getState().closeDailyBrowser();
-              // 选中即展开（同一个动作，避免两个函数各拉一次笔记列表）
-              if (nb.name !== activeNotebook) {
-                void selectNotebook(nb.name);
-                if (!expanded) void toggleNotebookExpanded(nb.name);
-              } else {
-                void toggleNotebookExpanded(nb.name);
-              }
+              void toggleNotebookExpanded(nb.name);
             }}
           >
             {editingName === nb.name ? (
@@ -207,7 +178,7 @@ export function Sidebar() {
                 className="qj-input qj-notebook-edit"
                 autoFocus
                 value={editValue}
-                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
                 onChange={(e) => setEditValue(e.target.value)}
                 onBlur={() => submitRename(nb.name)}
                 onKeyDown={(e) => {
@@ -225,11 +196,11 @@ export function Sidebar() {
                   <IconChevronRight size={11} />
                 </span>
                 <span className="qj-notebook-icon">
-                  <IconNotebook size={13} />
+                  <IconNotebook size={16} />
                 </span>
                 <span className="qj-notebook-name">{nb.name}</span>
                 <span className="qj-notebook-count">{nb.noteCount}</span>
-                <span className="qj-notebook-actions">
+                <span className="qj-notebook-actions" onMouseDown={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     title="重命名"
@@ -265,17 +236,33 @@ export function Sidebar() {
               {/* 空笔记本不用单独提示"还没有笔记"——下面那行"新建笔记"已经说明了一切 */}
 
               {children.map((n) => (
-                <li key={n.fileName}>
+                <li key={n.fileName} className="qj-note-row"
+                  onContextMenu={e => {e.preventDefault(); manageNote({notebook:nb.name, ...n});}}>
                   <button
                     type="button"
                     className={`qj-nb-note${activeTabId === `${nb.name}/${n.fileName}` ? " is-active" : ""}`}
                     title={n.title}
-                    onMouseDown={() => {
-                      useFragmentStore.getState().closeDailyBrowser();
+                    onKeyDown={e => {
+                      if (e.key === "F2") {e.preventDefault(); manageNote({notebook:nb.name, ...n});}
+                    }}
+                    onClick={e => { if (e.detail === 0) {useFragmentStore.getState().showNotes(); openNote(nb.name, n.fileName);} }}
+                    onMouseDown={e => {
+                      if (e.button !== 0) return;
+                      useFragmentStore.getState().showNotes();
                       openNote(nb.name, n.fileName);
                     }}
                   >
+                    <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" strokeWidth="1.6"
+                      strokeLinejoin="round" fill="none" aria-hidden="true">
+                      <path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h5"/>
+                    </svg>
                     <span className="qj-nb-note-title">{n.title}</span>
+                  </button>
+                  <button className="qj-note-more" type="button" title="重命名或删除笔记"
+                    aria-label={"管理笔记 "+n.title} onClick={() => manageNote({notebook:nb.name, ...n})}>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      {[3,8,13].map(x => <circle key={x} cx={x} cy="8" r="1.35"/>)}
+                    </svg>
                   </button>
                 </li>
               ))}
@@ -286,7 +273,8 @@ export function Sidebar() {
                   type="button"
                   className="qj-nb-note qj-nb-note-add"
                   title={`在「${nb.name}」新建笔记`}
-                  onMouseDown={() => {
+                  onClick={() => {
+                    useFragmentStore.getState().showNotes();
                     void useNoteStore.getState().createNoteIn(nb.name);
                   }}
                 >
@@ -301,20 +289,18 @@ export function Sidebar() {
         })}
       </nav>
 
-      <footer className="qj-sidebar-footer" aria-hidden="true">
-        {/* 低饱和植物线稿点缀。颜色跟随主题（currentColor + accent），
-            写死绿色的话在克莱因蓝/深酒红主题里会留下一撮突兀的绿 */}
-        <svg viewBox="0 0 120 60" className="qj-plant">
-          <g stroke="currentColor" opacity="0.35" strokeWidth="1.6" fill="none" strokeLinecap="round">
-            <path d="M60 56 C 58 40 62 28 78 22" />
-            <path d="M60 56 C 62 42 56 32 44 28" />
-            <path d="M78 22 C 70 20 66 14 66 6" />
-            <path d="M78 22 C 86 20 92 12 94 4" />
-            <path d="M44 28 C 38 24 36 18 38 10" />
-            <path d="M44 28 C 50 30 54 34 56 42" />
-          </g>
-          <circle cx="92" cy="6" r="2.4" fill="var(--qj-accent)" opacity="0.7" />
-        </svg>
+      <footer className="qj-sidebar-footer">
+        <button type="button" className="qj-view-switch" onClick={() => {
+          useFragmentStore.getState().showNotes();
+          useWsMode.getState().setMode("bubble");
+        }}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <circle cx="8" cy="14" r="6"/><circle cx="17" cy="6" r="4"/><circle cx="19" cy="18" r="2.5"/>
+          </svg>
+          气泡视图
+        </button>
+        <button type="button" className="qj-sidebar-icon-btn" title="外观设置" aria-label="外观设置"
+          onClick={() => void openSettingsWindow()}><IconGear size={18} /></button>
       </footer>
     </aside>
   );

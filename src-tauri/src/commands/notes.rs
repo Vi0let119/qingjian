@@ -90,19 +90,32 @@ fn created_index_path() -> Result<std::path::PathBuf, String> {
     Ok(paths::settings_dir().map_err(err)?.join("note-created.json"))
 }
 
-fn load_created_index() -> std::collections::HashMap<String, i64> {
-    created_index_path()
-        .ok()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+// 串行化笔记路径变更和索引更新，避免多次新建读到同一份旧索引。
+static NOTE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+type CreatedIndex = std::collections::HashMap<String, i64>;
+
+fn read_created_index() -> Result<CreatedIndex, String> {
+    match fs::read_to_string(created_index_path()?) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(err),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CreatedIndex::new()),
+        Err(e) => Err(err(e)),
+    }
 }
 
-fn save_created_index(map: &std::collections::HashMap<String, i64>) {
-    if let Ok(path) = created_index_path() {
-        if let Ok(raw) = serde_json::to_string_pretty(map) {
-            let _ = atomic::atomic_write(&path, &raw);
-        }
+fn load_created_index() -> CreatedIndex {
+    read_created_index().unwrap_or_default()
+}
+
+// 创建时间是辅助元数据。正文操作已完成时，索引不可读就保留原件。
+fn update_created_index(update: impl FnOnce(&mut CreatedIndex)) {
+    let result = read_created_index().and_then(|mut index| {
+        update(&mut index);
+        let raw = serde_json::to_string_pretty(&index).map_err(err)?;
+        atomic::atomic_write(&created_index_path()?, &raw).map_err(err)
+    });
+    if let Err(e) = result {
+        eprintln!("[qj] 创建时间索引未更新: {e}");
     }
 }
 
@@ -156,6 +169,7 @@ pub fn list_notebooks() -> Result<Vec<NotebookInfo>, String> {
 
 #[tauri::command]
 pub fn create_notebook(name: String) -> Result<(), String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     let safe = sanitize::sanitize_name(&name);
     if safe.is_empty() {
         return Err("笔记本名不能为空".into());
@@ -168,7 +182,8 @@ pub fn create_notebook(name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn rename_notebook(old_name: String, new_name: String) -> Result<(), String> {
+pub fn rename_notebook(old_name: String, new_name: String) -> Result<String, String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     if old_name == paths::DEFAULT_NOTEBOOK {
         return Err("默认笔记本不可重命名".into());
     }
@@ -178,11 +193,23 @@ pub fn rename_notebook(old_name: String, new_name: String) -> Result<(), String>
     if new_dir.exists() {
         return Err(format!("笔记本已存在: {safe}"));
     }
-    fs::rename(&old_dir, &new_dir).map_err(err)
+    fs::rename(&old_dir, &new_dir).map_err(err)?;
+    // 目录名也是创建时间索引和前端标签的主键组成部分。
+    let prefix = format!("{old_name}/");
+    update_created_index(|index| {
+        let moved: Vec<_> = index.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        for key in moved {
+            if let Some(created) = index.remove(&key) {
+                index.insert(note_key(&safe, &key[prefix.len()..]), created);
+            }
+        }
+    });
+    Ok(safe)
 }
 
 #[tauri::command]
 pub fn delete_notebook(name: String) -> Result<(), String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     if name == paths::DEFAULT_NOTEBOOK {
         return Err("默认笔记本不可删除".into());
     }
@@ -204,12 +231,7 @@ pub fn delete_notebook(name: String) -> Result<(), String> {
     }
     // 清理该笔记本的创建时间索引（防重名文件复活陈旧创建时间）
     let prefix = format!("{name}/");
-    let mut index = load_created_index();
-    let before = index.len();
-    index.retain(|k, _| !k.starts_with(&prefix));
-    if index.len() != before {
-        save_created_index(&index);
-    }
+    update_created_index(|index| index.retain(|k, _| !k.starts_with(&prefix)));
     Ok(())
 }
 
@@ -219,17 +241,19 @@ pub fn delete_notebook(name: String) -> Result<(), String> {
 pub fn list_notes(notebook: String) -> Result<Vec<NoteMeta>, String> {
     let dir = notebook_dir(&notebook)?;
     let mut result = Vec::new();
+    let created = load_created_index();
     for entry in fs::read_dir(&dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let file_name = entry.file_name().to_string_lossy().into_owned();
         if !is_md_file(&file_name) {
             continue;
         }
-        let stem = file_name.trim_end_matches(".md").to_string();
+        let stem = file_name.strip_suffix(".md").unwrap_or(&file_name).to_string();
         let title = note_title(&entry.path(), &stem);
         result.push(NoteMeta {
             updated_at: modified_millis(&entry.path()),
-            created_at: note_created_at(&notebook, &file_name, &entry.path()),
+            created_at: created.get(&note_key(&notebook, &file_name))
+                .copied().unwrap_or_else(|| created_millis(&entry.path())),
             file_name,
             title,
         });
@@ -240,25 +264,28 @@ pub fn list_notes(notebook: String) -> Result<Vec<NoteMeta>, String> {
 
 #[tauri::command]
 pub fn create_note(notebook: String) -> Result<NoteMeta, String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     let dir = notebook_dir(&notebook)?;
     let now = Local::now();
     let base = format!("无标题笔记 {}", now.format("%Y-%m-%d %H-%M"));
-    let mut file_name = format!("{base}.md");
-    let mut counter = 2;
-    while dir.join(&file_name).exists() {
-        file_name = format!("{base} ({counter}).md");
-        counter += 1;
-    }
-    let path = dir.join(&file_name);
-    fs::write(&path, "").map_err(err)?;
+    let mut counter = 1;
+    let (file_name, path) = loop {
+        let name = if counter == 1 { format!("{base}.md") } else { format!("{base} ({counter}).md") };
+        let path = dir.join(&name);
+        match fs::File::create_new(&path) {
+            Ok(_) => break (name, path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => counter += 1,
+            Err(e) => return Err(err(e)),
+        }
+    };
     // 记录真实创建时间（原子保存会重置文件创建时间）
     let created = created_millis(&path);
-    let mut index = load_created_index();
-    index.insert(note_key(&notebook, &file_name), created);
-    save_created_index(&index);
+    update_created_index(|index| {
+        index.insert(note_key(&notebook, &file_name), created);
+    });
     Ok(NoteMeta {
+        title: file_name.strip_suffix(".md").unwrap_or(&file_name).to_owned(),
         file_name,
-        title: format!("无标题笔记 {}", now.format("%Y-%m-%d %H-%M")),
         updated_at: modified_millis(&path),
         created_at: created,
     })
@@ -279,30 +306,37 @@ pub fn read_note(notebook: String, file_name: String) -> Result<NoteRead, String
 }
 
 #[tauri::command]
-pub fn save_note(notebook: String, file_name: String, content: String) -> Result<(), String> {
+pub fn save_note(notebook: String, file_name: String, content: String) -> Result<i64, String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     validate_file_name(&file_name)?;
     let dir = notebook_dir(&notebook)?;
     let path = dir.join(&file_name);
-    atomic::atomic_write(&path, &content).map_err(|e| format!("保存笔记失败: {e}"))
+    // 新建只通过 create_note。延迟到达的保存不得复活已改名或删除的文件。
+    if !path.is_file() {
+        return Err(format!("笔记已移动或删除: {file_name}"));
+    }
+    atomic::atomic_write(&path, &content).map_err(|e| format!("保存笔记失败: {e}"))?;
+    Ok(modified_millis(&path))
 }
 
 #[tauri::command]
 pub fn rename_note(notebook: String, old_file: String, new_title: String) -> Result<NoteMeta, String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     validate_file_name(&old_file)?;
     let dir = notebook_dir(&notebook)?;
     let old_path = dir.join(&old_file);
     if !old_path.is_file() {
         return Err(format!("笔记不存在: {old_file}"));
     }
-    let old_stem = old_file.trim_end_matches(".md");
+    let old_stem = old_file.strip_suffix(".md").unwrap_or(&old_file);
     let new_stem = sanitize::sanitize_name(&new_title);
     // 迁移创建时间索引：改名保留原创建时间
     let created = note_created_at(&notebook, &old_file, &old_path);
     let migrate_index = |new_file: &str| {
-        let mut index = load_created_index();
-        index.remove(&note_key(&notebook, &old_file));
-        index.insert(note_key(&notebook, new_file), created);
-        save_created_index(&index);
+        update_created_index(|index| {
+            index.remove(&note_key(&notebook, &old_file));
+            index.insert(note_key(&notebook, new_file), created);
+        });
     };
     // 仅大小写变化的改名，直接放行（Windows 上 rename 同路径大小写变化也可直接改）
     if new_stem.eq_ignore_ascii_case(old_stem) {
@@ -362,16 +396,25 @@ fn search_in_notebook(notebook: &str, q: &str) -> Result<Vec<SearchHit>, String>
         let content = fs::read_to_string(entry.path()).unwrap_or_default();
         let clean = clean_md_for_search(&content);
         let lower = clean.to_lowercase();
-        let count = lower.matches(q).count();
+        let stem = file_name.strip_suffix(".md").unwrap_or(&file_name).to_string();
+        let body_hits = lower.matches(q).count();
+        let count = body_hits + stem.to_lowercase().matches(q).count();
         if count == 0 {
             continue;
         }
-        let stem = file_name.trim_end_matches(".md").to_string();
         hits.push(SearchHit {
             notebook: notebook.to_string(),
             title: stem,
             file_name,
-            snippet: build_snippet(&clean, q),
+            snippet: if body_hits > 0 {
+                build_snippet(&clean, q)
+            } else {
+                let mut text: String = clean.chars().take(60).collect();
+                if text.len() < clean.len() {
+                    text.push('…');
+                }
+                text
+            },
             hits: count,
         });
     }
@@ -504,6 +547,7 @@ fn build_snippet(clean_content: &str, q_lower: &str) -> String {
 
 #[tauri::command]
 pub fn delete_note(notebook: String, file_name: String) -> Result<(), String> {
+    let _guard = NOTE_WRITER.lock().map_err(err)?;
     validate_file_name(&file_name)?;
     let dir = notebook_dir(&notebook)?;
     let path = dir.join(&file_name);
@@ -519,10 +563,9 @@ pub fn delete_note(notebook: String, file_name: String) -> Result<(), String> {
         eprintln!("[qj] 清理笔记附件失败: {e}");
     }
     // 清理创建时间索引
-    let mut index = load_created_index();
-    if index.remove(&note_key(&notebook, &file_name)).is_some() {
-        save_created_index(&index);
-    }
+    update_created_index(|index| {
+        index.remove(&note_key(&notebook, &file_name));
+    });
     Ok(())
 }
 
@@ -545,6 +588,23 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_create_keeps_each_note_and_preserves_unreadable_index() {
+        with_test_env(|| {
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| create_note("inbox".into()).unwrap());
+                }
+            });
+            assert_eq!(list_notes("inbox".into()).unwrap().len(), 6);
+            assert_eq!(load_created_index().len(), 6);
+            let index = created_index_path().unwrap();
+            fs::write(&index, "{").unwrap();
+            create_note("inbox".into()).unwrap();
+            assert_eq!(fs::read_to_string(index).unwrap(), "{");
+        });
+    }
+
+    #[test]
     fn notebook_crud_roundtrip() {
         with_test_env(|| {
             create_notebook("工作".into()).unwrap();
@@ -563,6 +623,24 @@ mod tests {
 
             delete_notebook("工作_2026_".into()).unwrap();
             assert!(!list_notebooks().unwrap().iter().any(|b| b.name == "工作_2026_"));
+        });
+    }
+
+    #[test]
+    fn notebook_rename_returns_disk_name_and_moves_only_its_index() {
+        with_test_env(|| {
+            create_notebook("旧".into()).unwrap();
+            let note = create_note("旧".into()).unwrap();
+            let other = create_note("inbox".into()).unwrap();
+            let name = rename_notebook("旧".into(), "新/名".into()).unwrap();
+            assert_eq!(name, "新_名");
+            let index = load_created_index();
+            assert_eq!(index.get(&note_key(&name, &note.file_name)), Some(&note.created_at));
+            assert!(!index.contains_key(&note_key("旧", &note.file_name)));
+            assert_eq!(index.get(&note_key("inbox", &other.file_name)), Some(&other.created_at));
+            delete_note(name.clone(), note.file_name.clone()).unwrap();
+            assert!(save_note(name.clone(), note.file_name, "迟到".into()).is_err());
+            assert!(list_notes(name).unwrap().is_empty());
         });
     }
 
@@ -590,7 +668,7 @@ mod tests {
             let listed = list_notes("inbox".into()).unwrap();
             let mine = listed.iter().find(|n| n.file_name == meta.file_name).unwrap();
             // 标题 = 文件名 stem（内容首行不参与——可能是正文）
-            assert_eq!(mine.title, meta.file_name.trim_end_matches(".md"));
+            assert_eq!(mine.title, meta.file_name.strip_suffix(".md").unwrap());
 
             // 改名
             let renamed = rename_note("inbox".into(), meta.file_name.clone(), "新标题".into()).unwrap();
@@ -635,6 +713,22 @@ mod tests {
             // 删除清理索引
             delete_note("inbox".into(), "新名.md".into()).unwrap();
             assert!(load_created_index().get(&note_key("inbox", "新名.md")).is_none());
+        });
+    }
+
+    #[test]
+    fn search_follows_renamed_title_without_modifying_content() {
+        with_test_env(|| {
+            let a = create_note("inbox".into()).unwrap();
+            save_note("inbox".into(), a.file_name.clone(), "窗外有雨".into()).unwrap();
+            let renamed = rename_note("inbox".into(), a.file_name, "冬日手记.md".into()).unwrap();
+            let hits = search_all_notes("冬日".into(), None).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].snippet, "窗外有雨");
+            assert_eq!(hits[0].title, "冬日手记.md");
+            assert_eq!(list_notes("inbox".into()).unwrap()[0].title, hits[0].title);
+            rename_note("inbox".into(), renamed.file_name, "冬日手记".into()).unwrap();
+            assert!(read_note("inbox".into(), "冬日手记.md".into()).is_ok());
         });
     }
 

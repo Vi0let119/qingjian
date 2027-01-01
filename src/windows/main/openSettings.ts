@@ -15,8 +15,8 @@ export async function openSettingsWindow(): Promise<void> {
   const options: ConstructorParameters<typeof WebviewWindow>[1] = {
     url: "settings.html",
     title: "设置 - 轻笺",
-    width: 860,
-    height: 620,
+    width: 1020,
+    height: 735,
     minWidth: 700,
     minHeight: 480,
     transparent: effect !== "none",

@@ -236,19 +236,16 @@ fn attachment_suffix(rel: &str) -> Option<String> {
 
 /// 递归收集目录下全部 md 文件的图片引用（后缀形式）
 fn collect_md_refs(dir: &Path, out: &mut std::collections::HashSet<String>) -> Result<(), String> {
-    if !dir.exists() {
-        return Ok(());
-    }
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             collect_md_refs(&entry.path(), out)?;
         } else if entry.file_name().to_string_lossy().ends_with(".md") {
-            if let Ok(content) = fs::read_to_string(entry.path()) {
-                for r in extract_image_refs(&content) {
-                    if let Some(s) = attachment_suffix(&r) {
-                        out.insert(s);
-                    }
+            // 有文件无法扫描时，无法证明图片是孤儿，保留全部候选。
+            let content = fs::read_to_string(entry.path()).map_err(err)?;
+            for r in extract_image_refs(&content) {
+                if let Some(s) = attachment_suffix(&r) {
+                    out.insert(s);
                 }
             }
         }
@@ -398,6 +395,18 @@ mod tests {
             let base = AttachmentBase::Daily { day: "2026-08-15".into() };
             assert!(delete_attachment(base.clone(), "../../../evil.png".into()).is_err());
             assert!(delete_attachment(base, "../attachments/../notes/x.md".into()).is_err());
+        });
+    }
+
+    #[test]
+    fn incomplete_reference_scan_never_deletes_images() {
+        with_test_env(|| {
+            let image = import_attachment(
+                AttachmentBase::Daily { day: "2026-08-16".into() }, vec![1], "png".into()
+            ).unwrap();
+            fs::write(paths::daily_dir().unwrap().join("2026-08-16.md"), [0xff]).unwrap();
+            assert!(cleanup_unreferenced_attachments(&[image.rel_path]).is_err());
+            assert!(Path::new(&image.abs_path).exists());
         });
     }
 

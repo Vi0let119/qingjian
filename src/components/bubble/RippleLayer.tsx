@@ -1,13 +1,5 @@
-/**
- * 数码涟漪：点击气泡后，从点击点扩散一圈"背景起伏"的波纹。
- *
- * 为什么用 Canvas 而不是纯 CSS：
- * 你要的是"带着背景数码上下起伏"——波纹过处的背景像素要有位移，而不是叠加一个圆环。
- * CSS 做不到像素位移，这里用 Canvas 作一层可控的折射叠层：
- * 画一层半透明的高光/暗边条纹，按波纹方程位移，视觉上就是背景被推起来了。
- *
- * 性能：只在波纹存活期间跑 rAF，波纹结束立刻 cancel，不留常驻循环。
- */
+// 高光和刻度层。底下的 WaveField 同步推动实际线条。
+import { RIPPLE_DURATION as DURATION, RIPPLE_SPEED as SPEED } from "../../lib/waveField";
 import { useEffect, useRef } from "react";
 
 export interface RippleSpec {
@@ -26,9 +18,6 @@ interface Props {
   ripple: RippleSpec | null;
   onDone: () => void;
 }
-
-const DURATION = 780; // ms
-const SPEED = 0.62; // px/ms —— 波纹扩张速度
 
 export function RippleLayer({ ripple, onDone }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

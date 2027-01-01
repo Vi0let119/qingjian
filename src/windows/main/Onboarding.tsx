@@ -1,6 +1,5 @@
 // 首次启动教程：介绍核心操作与快捷键（仅显示一次，localStorage 记忆）。
 import { useState } from "react";
-import "./onboarding.css";
 
 const SHORTCUTS: { keys: string[]; desc: string }[] = [
   { keys: ["Ctrl", "N"], desc: "新建笔记" },

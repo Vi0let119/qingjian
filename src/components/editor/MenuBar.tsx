@@ -1,4 +1,6 @@
 // 编辑器工具栏：加粗/斜体/下划线 + 字号下拉 + 插图（compact 模式隐藏字号下拉）。
+import { useThemeStore } from "../../stores/useThemeStore";
+import { resolveAppearance } from "../../lib/appearance";
 import { useCallback } from "react";
 import type { Editor } from "@tiptap/core";
 import { FONT_SIZE_LEVELS, type FontSizeLevel } from "./extensions/fontSize";
@@ -11,6 +13,7 @@ export interface MenuBarProps {
 }
 
 export function MenuBar({ editor, compact = false, onInsertImage }: MenuBarProps) {
+  const bodySize = useThemeStore(s => s.config ? resolveAppearance(s.config).bodySize : 18);
   // 用 render 期间重渲染跟踪选区变化（TipTap 在编辑器更新时重渲染组件）
   const isActive = useCallback(
     (name: string, attrs?: Record<string, unknown>) => editor.isActive(name, attrs),
@@ -53,46 +56,15 @@ export function MenuBar({ editor, compact = false, onInsertImage }: MenuBarProps
 
   return (
     <div className={`qj-menubar${compact ? " qj-menubar-compact" : ""}`}>
-      <button
-        type="button"
-        className={`qj-menubar-btn${isActive("bold") ? " is-active" : ""}`}
-        title="加粗 (Ctrl+B)"
-        aria-label="加粗"
-        aria-pressed={isActive("bold")}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          editor.chain().focus().toggleBold().run();
-        }}
-      >
-        <IconBold />
-      </button>
-      <button
-        type="button"
-        className={`qj-menubar-btn${isActive("italic") ? " is-active" : ""}`}
-        title="斜体 (Ctrl+I)"
-        aria-label="斜体"
-        aria-pressed={isActive("italic")}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          editor.chain().focus().toggleItalic().run();
-        }}
-      >
-        <IconItalic />
-      </button>
-      <button
-        type="button"
-        className={`qj-menubar-btn${isActive("underline") ? " is-active" : ""}`}
-        title="下划线 (Ctrl+U)"
-        aria-label="下划线"
-        aria-pressed={isActive("underline")}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          editor.chain().focus().toggleUnderline().run();
-        }}
-      >
-        <IconUnderline />
-      </button>
-
+      {(["bold", "italic", "underline"] as const).map((name,i) => {
+        const Icon = [IconBold,IconItalic,IconUnderline][i];
+        const label = ["加粗","斜体","下划线"][i];
+        return <button key={name} type="button" className={`qj-menubar-btn` + (isActive(name) ? " is-active" : "")}
+          aria-label={label} aria-pressed={isActive(name)} title={label + " (Ctrl+" + "BIU"[i] + ")"}
+          onMouseDown={e => e.preventDefault()} onClick={() => editor.chain().focus().toggleMark(name).run()}>
+          <Icon size={19}/>
+        </button>;
+      })}
       {!compact && (
         <select
           className="qj-menubar-size"
@@ -107,7 +79,7 @@ export function MenuBar({ editor, compact = false, onInsertImage }: MenuBarProps
             }
           }}
         >
-          <option value="">字号</option>
+          <option value="">默认 {bodySize}</option>
           {FONT_SIZE_LEVELS.map((s) => (
             <option key={s} value={s}>
               {parseInt(s, 10)}
@@ -122,14 +94,25 @@ export function MenuBar({ editor, compact = false, onInsertImage }: MenuBarProps
           className="qj-menubar-btn"
           title="插入图片"
           aria-label="插入图片"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onInsertImage();
-          }}
+          onMouseDown={e => e.preventDefault()}
+          onClick={onInsertImage}
         >
-          <IconImage size={14} />
+          <IconImage size={19} />
         </button>
       )}
+      <span className="qj-history">
+        {(["undo","redo"] as const).map((name,i) => (
+          <button key={name} className="qj-menubar-btn" type="button"
+            title={i ? "重做 (Ctrl+Shift+Z)" : "撤销 (Ctrl+Z)"} aria-label={i ? "重做" : "撤销"}
+            disabled={!editor.can()[name]()} onMouseDown={e => e.preventDefault()}
+            onClick={() => editor.chain().focus()[name]().run()}>
+            <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+              stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path transform={i ? "translate(24,0) scale(-1,1)" : undefined} d="M8 5 3 10l5 5M4 10h9a7 7 0 0 1 7 7v2"/>
+            </svg>
+          </button>
+        ))}
+      </span>
     </div>
   );
 }

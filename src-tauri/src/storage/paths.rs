@@ -8,13 +8,21 @@
 
 use std::path::PathBuf;
 
+/// 普通构建沿用旧数据目录，预览构建使用独立的 %APPDATA% 子目录。
+static DATA_FOLDER: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+pub fn configure_profile(identifier: &str) {
+    let folder = if identifier == "com.qingjian.preview" { "轻笺预览版" } else { "轻笺" };
+    DATA_FOLDER.set(folder).expect("数据目录只能初始化一次");
+}
+
 /// 数据根目录。测试可用环境变量 QINGJIAN_DATA_DIR 覆盖（亦为将来便携模式留口）。
 pub fn data_dir() -> Result<PathBuf, String> {
     if let Ok(dir) = std::env::var("QINGJIAN_DATA_DIR") {
         return Ok(PathBuf::from(dir));
     }
     let appdata = std::env::var("APPDATA").map_err(|_| "无法定位 %APPDATA% 目录".to_string())?;
-    Ok(PathBuf::from(appdata).join("轻笺"))
+    Ok(PathBuf::from(appdata).join(DATA_FOLDER.get().copied().unwrap_or("轻笺")))
 }
 
 pub fn notes_dir() -> Result<PathBuf, String> {
@@ -60,11 +68,20 @@ pub fn cleanup_temp_files() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && name.contains(".tmp-") {
+            // 仅匹配 atomic.rs 生成的 .<文件名>.tmp-<进程号>-<序号>。
+            if is_atomic_temp(&name) {
                 let _ = std::fs::remove_file(&path);
             }
         }
     }
+}
+
+fn is_atomic_temp(name: &str) -> bool {
+    let Some((file, suffix)) = name.strip_prefix('.').and_then(|s| s.rsplit_once(".tmp-")) else {
+        return false;
+    };
+    let Some((pid, seq)) = suffix.split_once('-') else { return false };
+    !file.is_empty() && pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()
 }
 
 /// 确保数据目录结构存在（含默认笔记本 inbox）。
@@ -89,6 +106,14 @@ pub fn ensure_dirs() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_atomic_temp_files_match() {
+        assert!(is_atomic_temp(".随记.md.tmp-123-4"));
+        assert!(!is_atomic_temp(".草稿.tmp-123-4.md"));
+        assert!(!is_atomic_temp(".笔记.tmp-保留"));
+        assert!(!is_atomic_temp("普通.tmp-123-4"));
+    }
 
     #[test]
     fn data_dir_respects_env_override() {

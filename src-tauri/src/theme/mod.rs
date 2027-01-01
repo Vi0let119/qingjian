@@ -64,7 +64,7 @@ const PRESET_BG_PLACEHOLDER: &str = "PRESET_BG::";
 
 /// v2 及更早版本的内置预设名。v3 换掉整套配色后，这些名字的文件会残留在用户目录，
 /// 需要一次性清理（只删内置名，不动用户自存配色）。
-const LEGACY_PRESETS: &[&str] = &[
+pub(crate) const LEGACY_PRESETS: &[&str] = &[
     "bamboo-dew",
     "botanical-garden",
     "chenlan",

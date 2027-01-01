@@ -25,6 +25,7 @@ pub struct AppSettings {
     pub startup_window: Option<String>,
     /// 界面字体缩放（CSS zoom 倍率，1.0 = 标准）。缺省/None 按 1.0 处理。
     pub ui_font_scale: Option<f32>,
+    pub favorite_themes: Option<Vec<String>>,
     /// 气泡视图背景波纹参数（列间距/幅度/速度/指针半径/推力 + 总开关）。
     /// 缺省/None 用前端 WAVE_DEFAULTS；老版本 settings.json 无此字段也能解析。
     pub bubble_wave: Option<BubbleWave>,
@@ -84,6 +85,9 @@ fn merge_settings(current: &mut AppSettings, partial: &AppSettings) {
     if partial.ui_font_scale.is_some() {
         current.ui_font_scale = partial.ui_font_scale;
     }
+    if partial.favorite_themes.is_some() {
+        current.favorite_themes.clone_from(&partial.favorite_themes);
+    }
     if partial.line_spacing.is_some() {
         current.line_spacing = partial.line_spacing;
     }
@@ -100,19 +104,8 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub fn theme_get() -> Result<ThemeConfig, String> {
-    // M5 接入前 theme 状态为占位；这里直读文件（与 ThemeState 保持一致）
-    let themes_dir = crate::storage::paths::themes_dir().map_err(err)?;
-    let path = themes_dir.join("active.json");
-    if path.exists() {
-        let raw = fs::read_to_string(&path).map_err(err)?;
-        serde_json::from_str(&raw).map_err(err)
-    } else {
-        // 尚未初始化：返回内置预设
-        let cfg: ThemeConfig = serde_json::from_str(crate::theme::BUILTIN_PRESET_RAW)
-            .map_err(|e| format!("内置预设损坏: {e}"))?;
-        Ok(cfg)
-    }
+pub fn theme_get(state: State<'_, AppState>) -> ThemeConfig {
+    state.theme.get()
 }
 
 #[tauri::command]
@@ -153,12 +146,19 @@ pub fn theme_list_presets() -> Result<Vec<PresetMeta>, String> {
     Ok(presets)
 }
 
+// Windows 文件名不区分大小写。活动配置和程序预设不能被当作自定义方案覆盖。
+fn reserved_theme(id: &str) -> bool {
+    id.eq_ignore_ascii_case("active")
+        || crate::theme::BUILTIN_PRESETS.iter().any(|(n, _)| n.eq_ignore_ascii_case(id))
+        || crate::theme::LEGACY_PRESETS.iter().any(|n| n.eq_ignore_ascii_case(id))
+}
+
 /// 保存用户自定义主题方案（写为 themes/<id>.json，自动出现在预设画廊）。
 /// 名称经 sanitize 转安全 id；重名（含内置名）时覆盖用户方案、拒绝内置名。
 #[tauri::command]
 pub fn theme_save(name: String, config: ThemeConfig) -> Result<String, String> {
     let id = crate::storage::sanitize::sanitize_name(&name);
-    if crate::theme::BUILTIN_PRESETS.iter().any(|(n, _)| n == &id) {
+    if reserved_theme(&id) {
         return Err(format!("「{name}」是内置主题名，请换一个名称"));
     }
     let mut cfg = config;
@@ -176,7 +176,7 @@ pub fn theme_save(name: String, config: ThemeConfig) -> Result<String, String> {
 /// 删除用户自定义主题方案（内置不可删除）
 #[tauri::command]
 pub fn theme_delete(id: String) -> Result<(), String> {
-    if crate::theme::BUILTIN_PRESETS.iter().any(|(n, _)| n == &id) {
+    if reserved_theme(&id) {
         return Err("内置主题不可删除".into());
     }
     if !crate::storage::sanitize::is_safe_name(&id) || id.is_empty() {
@@ -236,35 +236,77 @@ pub fn theme_import_background(file_path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn settings_get() -> Result<AppSettings, String> {
-    let path = crate::storage::paths::settings_dir().map_err(err)?.join("settings.json");
-    if path.exists() {
-        let raw = fs::read_to_string(&path).map_err(err)?;
-        serde_json::from_str(&raw).map_err(err)
-    } else {
-        Ok(AppSettings::default())
+    let path = crate::storage::paths::settings_dir()?.join("settings.json");
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("设置文件格式错误，已保留原文件: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppSettings::default()),
+        Err(e) => Err(err(e)),
     }
+}
+
+// 合并、写文件与通知按同一顺序执行。原子替换本身无法防止两次读取同一旧值。
+fn update_settings(partial: AppSettings, notify: impl FnOnce(&AppSettings)) -> Result<(), String> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER.lock().map_err(err)?;
+    let path = crate::storage::paths::settings_dir()?.join("settings.json");
+    let mut current = settings_get()?;
+    merge_settings(&mut current, &partial);
+    let raw = serde_json::to_string_pretty(&current).map_err(err)?;
+    crate::storage::atomic::atomic_write(&path, &raw).map_err(err)?;
+    notify(&current);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn settings_set(partial: AppSettings, app: AppHandle) -> Result<(), String> {
-    let path = crate::storage::paths::settings_dir().map_err(err)?.join("settings.json");
-    let mut current = if path.exists() {
-        let raw = fs::read_to_string(&path).map_err(err)?;
-        serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
-    } else {
-        AppSettings::default()
-    };
-    merge_settings(&mut current, &partial);
-    let raw = serde_json::to_string_pretty(&current).map_err(err)?;
-    crate::storage::atomic::atomic_write(&path, &raw).map_err(err)?;
-    // 广播给所有窗口：字体缩放等设置需要即时生效（各窗口 ThemeProvider 监听）
-    let _ = app.emit("settings://changed", &current);
-    Ok(())
+    update_settings(partial, |current| {
+        if let Err(e) = app.emit("settings://changed", current) {
+            eprintln!("[qj] 设置已保存，通知窗口失败: {e}");
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_names_protect_active_and_builtins() {
+        for id in ["ACTIVE", "active", "ZhuBamboo", "moye"] {
+            assert!(reserved_theme(id));
+        }
+        assert!(!reserved_theme("自定义"));
+    }
+
+    #[test]
+    fn concurrent_patches_preserve_fields_and_corrupt_settings_are_not_overwritten() {
+        use crate::storage::paths;
+        let _guard = paths::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::env::set_var("QINGJIAN_DATA_DIR", &dir);
+        paths::ensure_dirs().unwrap();
+        std::thread::scope(|scope| {
+            for patch in [
+                AppSettings { ui_font_scale: Some(1.2), ..Default::default() },
+                AppSettings { favorite_themes: Some(vec!["moye".into()]), ..Default::default() },
+                AppSettings { line_spacing: Some(1.4), ..Default::default() },
+                AppSettings { startup_window: Some("main".into()), ..Default::default() },
+            ] {
+                scope.spawn(move || update_settings(patch, |_| {}).unwrap());
+            }
+        });
+        let result = settings_get().unwrap();
+        assert_eq!(result.ui_font_scale, Some(1.2));
+        assert_eq!(result.favorite_themes, Some(vec!["moye".to_owned()]));
+        assert_eq!(result.line_spacing, Some(1.4));
+        assert_eq!(result.startup_window.as_deref(), Some("main"));
+        let path = paths::settings_dir().unwrap().join("settings.json");
+        fs::write(&path, "{").unwrap();
+        assert!(update_settings(AppSettings::default(), |_| panic!("不应广播")).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{");
+        std::env::remove_var("QINGJIAN_DATA_DIR");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn app_settings_camel_case_roundtrip() {
@@ -286,6 +328,7 @@ mod tests {
             default_notebook: Some("inbox".into()),
             startup_window: Some("main".into()),
             ui_font_scale: Some(1.0),
+            favorite_themes: None,
             bubble_wave: None,
             line_spacing: None,
         };

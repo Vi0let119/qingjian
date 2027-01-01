@@ -1,0 +1,12 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "轻笺预览版",
+  "identifier": "com.qingjian.preview",
+  "app": {
+    "security": {
+      "assetProtocol": {
+        "scope": ["$APPDATA/轻笺预览版/**"]
+      }
+    }
+  }
+}

@@ -13,12 +13,10 @@ import {
 } from "react";
 import { RippleLayer, type RippleSpec } from "./RippleLayer";
 import { WaveLayer } from "./WaveLayer";
-import { useWaveSettings } from "../../stores/useWaveSettings";
-import "./bubble.css";
+import { useAppSettings } from "../../stores/useAppSettings";
 
-/** 视觉放大系数：布局算出的直径偏保守（为重叠兜底），渲染时放大一点更有存在感。
- * 与位置计算分开，避免放大破坏不重叠约束。 */
-export const BUBBLE_VISUAL_SCALE = 1.3;
+// 布局与显示共用真实直径，避免文字经二次缩放变糊。
+export const BUBBLE_VISUAL_SCALE = 1;
 
 /** 视口缩放范围（滚轮）。下限保证气泡仍可读，上限避免糊成大块 */
 export const ZOOM_MIN = 0.6;
@@ -33,11 +31,11 @@ function glowRgbFromCss(el: HTMLElement): string {
 export interface BubbleItem {
   id: string;
   title: string;
-  /** 气泡半径（px），由内容量决定 */
+  /** 气泡直径（px），由内容量决定 */
   size: number;
   /** 副标题：时间 / 数量 */
   meta?: string;
-  /** 是否为空状态气泡（虚线轮廓，点击新建） */
+  /** 较浅的玻璃表示空笔记本。 */
   ghost?: boolean;
   /** 序号：用于 stagger 入场延迟 */
   index: number;
@@ -45,321 +43,232 @@ export interface BubbleItem {
 
 interface BubbleCanvasProps {
   items: BubbleItem[];
-  /** 点击气泡：给出气泡中心坐标（用于涟漪起点与展开方向） */
-  onOpen: (item: BubbleItem, origin: { x: number; y: number }) => void;
-  /** 空白处双击：回到中心 */
+  onOpen: (item: BubbleItem, origin?: BubbleOrigin) => void;
+  onManage?: (item: BubbleItem) => void;
   emptyHint?: ReactNode;
   /** 层级 key：变化时重播入场动画 */
   layerKey: string;
 }
 
-/** 环形排布：第一个在正上方，顺时针铺开。
- *
- * 半径不是估算的——按"相邻两气泡直径之和的一半 + 间隙"反推所需环半径：
- * 相邻圆心角为 2π/n，弦长 = 2R·sin(π/n) ≥ 半径和 + 间隙，
- * 由此得到 R ≥ (半径和 + 间隙) / (2·sin(π/n))。
- * 取所有相邻对的最大值，保证任何一对都不重叠。
- */
-export function layoutBubbles(items: BubbleItem[], viewport: { w: number; h: number }) {
-  const n = items.length;
-  if (n === 0) return [] as Array<BubbleItem & { x: number; y: number }>;
+export type BubbleOrigin = { x: number; y: number; radius: number; cover: number };
 
-  const cx = viewport.w / 2;
-  const cy = viewport.h / 2;
+function breathe(button: HTMLButtonElement, speed: number) {
+  // 保持当前形变相位，直接改 CSS 时长会使轮廓突然跳转。
+  const animation=button.querySelector(".qj-orb")?.getAnimations()
+    .find(a=>a instanceof CSSAnimation && a.animationName==="qj-bubble-breathe");
+  animation?.updatePlaybackRate(speed);
+}
+type Viewport = { w: number; h: number };
+type Camera = {x:number; y:number; z:number};
 
-  if (n === 1) {
-    return [{ ...items[0], x: cx, y: cy }];
-  }
-
-  // 环形排布：2-5 个时 1 个居中、其余环绕（避免环心出现大片空洞）；
-  // 6 个以上全部上环，否则中心那个会被挤得看不清。
-  // 至少 3 颗才做"中心 + 环绕"：2 颗时中心 + 1 颗环上等于两个孤点，
-  // 而且环上只有 1 颗时弦长约束退化（曾把气泡缩到 25px 导致文字看不见）
-  const centerFirst = n >= 3 && n <= 5;
-  const ringCount = centerFirst ? n - 1 : n;
-
-  const maxSize = Math.max(...items.map((i) => i.size));
-  const gap = 22 + maxSize * (BUBBLE_VISUAL_SCALE - 1);
-  const angleStep = (Math.PI * 2) / Math.max(1, ringCount);
-  const sinHalf = Math.max(0.08, Math.sin(angleStep / 2));
-
-  // 环上气泡两两之间的弦长约束。
-  // 环上只有 0 或 1 颗时，"自己和自己"的相邻对没有意义（弦长恒为 0），
-  // 会把半径推到无穷然后整体缩到看不见 —— 笔记本里只有 2 篇笔记就会触发。
-  let ring = 0;
-  const ringItems = centerFirst ? items.slice(1) : items;
-  if (ringItems.length >= 2) {
-    for (let i = 0; i < ringItems.length; i++) {
-      const a = ringItems[i];
-      const b = ringItems[(i + 1) % ringItems.length];
-      const need = ((a.size + b.size) / 2) * BUBBLE_VISUAL_SCALE + gap;
-      ring = Math.max(ring, need / (2 * sinHalf));
-    }
-  }
-  // 中心气泡与环上气泡也要留出间距
-  if (centerFirst) {
-    const cSize = items[0].size;
-    for (const a of ringItems) {
-      const need = ((cSize + a.size) / 2) * BUBBLE_VISUAL_SCALE + 18;
-      ring = Math.max(ring, need);
-    }
-  }
-  ring = Math.max(ring, 40);
-
-  // 视口约束：纵向压扁 0.82，按纵向余量反推最大可用半径
-  const maxR = Math.max(...items.map((i) => i.size)) / 2;
-  const usableX = viewport.w / 2 - maxR - 28;
-  const usableY = (viewport.h - 96) / 2 - maxR - 28; // 96 ≈ 面包屑高度
-  const maxRing = Math.max(60, Math.min(usableX, usableY / 0.82));
-
-  // 半径策略：至少要容得下不重叠（ring），但不能只贴着这个下限——
-  // 否则气泡挤在正中、四周大片空荡。这里取"下限"和"可用空间"之间的 0.78，
-  // 让环铺开到画面的大部分区域，同时仍然不重叠。
-  const idealRing = Math.min(maxRing, Math.max(ring * 1.15, maxRing * 0.94));
-  ring = Math.max(ring, idealRing);
-
-  const scale = ring > maxRing ? maxRing / ring : 1;
-  ring = Math.min(ring, maxRing);
-
-  const placed = items.map((item, i) => {
-    if (centerFirst && i === 0) {
-      // 中心那颗：略放大一点，作为视觉锚点（页面里内容最多的笔记本通常排第一）
-      return {
-        ...item,
-        size: Math.round(item.size * scale * 1.06),
-        x: cx,
-        y: cy,
-      };
-    }
-    const k = centerFirst ? i - 1 : i;
-    const angle = -Math.PI / 2 + k * angleStep;
-    return {
-      ...item,
-      // 用实际绘制直径，保证测试与渲染看到的是同一组几何
-      size: Math.round(item.size * scale),
-      x: cx + Math.cos(angle) * ring,
-      y: cy + Math.sin(angle) * ring * 0.82, // 纵向压扁一点，更像自然的堆放
-    };
-  });
-
-  // 保险：纵向压扁 0.82 会缩短纵向弦长，可能仍有一对贴到一起。
-  // 逐次缩小到所有相邻对都满足"视觉直径"约束（最多 12 次，避免病态输入死循环）。
-  for (let iter = 0; iter < 12; iter++) {
-    let worst = 0;
-    for (let i = 0; i < placed.length; i++) {
-      const a = placed[i];
-      const b = placed[(i + 1) % placed.length];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      const need = ((a.size + b.size) / 2) * BUBBLE_VISUAL_SCALE;
-      if (dist < need) worst = Math.max(worst, need / Math.max(dist, 1));
-    }
-    if (worst <= 1.001) break;
-    for (const p of placed) {
-      p.size = Math.max(48, Math.floor(p.size / worst));
-    }
-  }
-
-  return placed;
+export function pageCapacity({w,h}: Viewport) {
+  return Math.max(1,Math.floor((w-60)/144)) * Math.max(1,Math.floor((h-132)/144));
 }
 
-export function BubbleCanvas({ items, onOpen, emptyHint, layerKey }: BubbleCanvasProps) {
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  /** 背景波纹参数（设置窗口可调，改动即时生效） */
-  const waveSettings = useWaveSettings((s) => s.settings);
-  const initWaveSettings = useWaveSettings((s) => s.init);
-  const [viewport, setViewport] = useState({ w: 900, h: 560 });
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  /** 视口缩放：滚轮改变，0.6–2.0 */
-  const [zoom, setZoom] = useState(1);
-  const [ripple, setRipple] = useState<RippleSpec | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; ox: number; oy: number; moved: boolean } | null>(
-    null
-  );
-  /** 层级切换时不做入场位移过渡，避免"新一层从很远的地方滑进来" */
-  const skipTransition = useRef(false);
-
-  // 波纹参数：进气泡视图时挂上广播监听 + 拉一次当前值
-  useEffect(() => {
-    void initWaveSettings();
-  }, [initWaveSettings]);
-
-  // 尺寸跟随容器（ResizeObserver：窗口缩放/面板拖拽都能跟上）
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setViewport({ w: el.clientWidth, h: el.clientHeight });
+export function layoutBubbles(items: BubbleItem[], {w,h}: Viewport) {
+  const count = items.length;
+  if (!count) return [];
+  const cx=w/2, cy=h/2;
+  const width=Math.max(1,w-60), height=Math.max(1,h-132);
+  if (count<=7) {
+    const center = count>=4;
+    const n = center ? count-1 : count;
+    const rx = Math.min(width*.32, height*.56, count===2 ? 166 : 290);
+    const ry = Math.min(height*.345, rx*.8);
+    const start = count===2 ? .12 : -Math.PI/2;
+    const points=items.map((item,i)=>{
+      const angle=start+2*Math.PI*(center ? i-1 : i)/n;
+      const central=count===1 || (center && i===0);
+      return {...item, x:cx+(central?0:Math.cos(angle)*rx), y:cy+(central?0:Math.sin(angle)*ry),
+        size:Math.min(230, item.size*1.32 + (central?34:10))};
     });
-    ro.observe(el);
-    setViewport({ w: el.clientWidth, h: el.clientHeight });
-    return () => ro.disconnect();
-  }, []);
-
-  // 切层时回到中心并复位缩放，避免上一层拖到很远后看不见新气泡
-  useEffect(() => {
-    skipTransition.current = true;
-    setOffset({ x: 0, y: 0 });
-    setZoom(1);
-    // 让 React 提交后再恢复过渡
-    const t = window.setTimeout(() => {
-      skipTransition.current = false;
-    }, 30);
-    return () => window.clearTimeout(t);
-  }, [layerKey]);
-
-  const placed = useMemo(() => layoutBubbles(items, viewport), [items, viewport]);
-
-  // 拖动平移：在空白处按下才拖，避免和点击气泡冲突
-  const onPointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if (e.button !== 0) return;
-      const target = e.target as HTMLElement;
-      if (target.closest("[data-bubble]")) return;
-      dragRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        ox: offset.x,
-        oy: offset.y,
-        moved: false,
-      };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    },
-    [offset]
-  );
-
-  const onPointerMove = useCallback((e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    const dx = e.clientX - d.startX;
-    const dy = e.clientY - d.startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) d.moved = true;
-    setOffset({ x: d.ox + dx, y: d.oy + dy });
-  }, []);
-
-  const onPointerUp = useCallback((e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    if (d.moved) {
-      setOffset({ x: d.ox + (e.clientX - d.startX), y: d.oy + (e.clientY - d.startY) });
+    // 同时约束边界与每一对圆心距，给漂浮、键盘焦点环留出空间。
+    let scale=1;
+    for (const a of points) {
+      scale=Math.min(scale,(width-2*Math.abs(cx-a.x))/a.size,(height-2*Math.abs(cy-a.y))/a.size);
+      for(const b of points) if(a!==b)
+        scale=Math.min(scale,2*(Math.hypot(a.x-b.x,a.y-b.y)-20)/(a.size+b.size));
     }
-    dragRef.current = null;
-  }, []);
+    // 小窗内只缩大气泡，最小直径仍需足够显示两行标题。
+    const minSize=Math.min(92, Math.floor(ry-20), Math.floor(height-2*ry), Math.floor(width-2*rx));
+    return points.map(a=>({...a,size:Math.max(1,minSize,Math.floor(a.size*scale))}));
+  }
+  // 笔记多时分行错落排列。每页容量由窗口大小决定，尾行单独居中。
+  const minCols=Math.ceil(count/Math.max(1,Math.floor(height/144)));
+  const cols=Math.min(Math.max(1,Math.floor(width/144)),Math.max(minCols,Math.round(Math.sqrt(count*width/height))));
+  const rows=Math.ceil(count/cols);
+  const stepX=Math.min(224,width/(cols+.22)), stepY=Math.min(200,height/rows);
+  const diameter=Math.min(stepX,stepY)-22;
+  return items.map((item,i)=>{
+    const row=Math.floor(i/cols);
+    const length=Math.min(cols,count-row*cols);
+    return {...item, x:cx+stepX*(i%cols-(length-1)/2+(row%2 ? .1 : -.1)),
+      y:cy+stepY*(row-(rows-1)/2), size:Math.max(1,Math.floor(Math.min(diameter,item.size*1.38+10)))};
+  });
+}
 
-  // 滚轮 = 缩放画布（以鼠标位置为锚点），左键拖拽 = 平移。
-  // 锚点算法：保持鼠标下的画布点在缩放前后停留在同一屏幕位置，
-  // 否则缩放时视觉中心会漂移。
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
-      const delta = e.deltaY * unit;
-      const rect = el.getBoundingClientRect();
-      const px = e.clientX - rect.left;
-      const py = e.clientY - rect.top;
+export function zoomAt(c: Camera,x:number,y:number,delta:number):Camera {
+  const z=Math.min(ZOOM_MAX,Math.max(ZOOM_MIN,c.z*Math.exp(-delta*.0016)));
+  return {x:x-(x-c.x)*z/c.z,y:y-(y-c.y)*z/c.z,z};
+}
 
-      setZoom((z) => {
-        const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z * Math.exp(-delta * 0.0016)));
-        if (Math.abs(next - z) < 1e-4) return z;
-        // 让 (px,py) 处的画布点在缩放后仍落在同一屏幕位置
-        setOffset((o) => ({
-          x: px - ((px - o.x) / z) * next,
-          y: py - ((py - o.y) / z) * next,
-        }));
-        return next;
-      });
+const lastPage=new Map<string,number>();
+function readPage(key:string) { return lastPage.get(key) ?? 0; }
+
+const home = {x:0,y:0,z:1};
+
+export function BubbleCanvas({items,onOpen,onManage,emptyHint,layerKey}:BubbleCanvasProps) {
+  const wrap=useRef<HTMLDivElement>(null);
+  const stage=useRef<HTMLDivElement>(null);
+  const wave=useAppSettings(s=>s.wave);
+  const [viewport,setViewport]=useState({w:900,h:560});
+  const [ripple,setRipple]=useState<RippleSpec|null>(null);
+  const clearRipple=useCallback(()=>setRipple(null),[]);
+  // 返回浏览时保留所在页，避免从第 2 页打开笔记后总跳回首页。
+  const [page,setPage]=useState(()=>readPage(layerKey));
+  const capacity=pageCapacity(viewport);
+  const pages=Math.max(1,Math.ceil(items.length/capacity));
+  const current=Math.min(page,pages-1);
+  const placed=useMemo(()=>layoutBubbles(items.slice(current*capacity,(current+1)*capacity),viewport),
+    [items,current,capacity,viewport]);
+  const camera=useRef(home);
+  const target=useRef(home);
+  const frame=useRef(0);
+  const drag=useRef<{x:number;y:number;id:number;startX:number;startY:number;moved:boolean}|null>(null);
+
+  const splash=(x:number,y:number)=>{
+    setRipple({x,y,at:performance.now(),rgb:glowRgbFromCss(wrap.current!),
+      dark:document.documentElement.dataset.base==="dark"});
+  };
+
+  // 高频手势仅更新舞台的合成变换。所有滚轮事件合并到下一次绘制。
+  const move=useCallback((to:Camera, immediate=false)=>{
+    target.current=to;
+    if (immediate) camera.current=to;
+    if(frame.current) return;
+    let last=performance.now();
+    const draw=(t:number)=>{
+      const a=camera.current,b=target.current;
+      const k=1-Math.exp(-Math.max(8,t-last)/55);
+      last=t;
+      const done=Math.abs(a.x-b.x)+Math.abs(a.y-b.y)+Math.abs(a.z-b.z)*1000<.2;
+      const c=done?b:{x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k,z:a.z+(b.z-a.z)*k};
+      camera.current=c;
+      if(stage.current) stage.current.style.transform=`translate3d(${c.x}px,${c.y}px,0) scale(${c.z})`;
+      frame.current=done?0:requestAnimationFrame(draw);
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+    frame.current=requestAnimationFrame(draw);
+  },[]);
 
-  const handleBubble = useCallback(
-    (item: BubbleItem & { x: number; y: number }, e: React.MouseEvent) => {
-      e.stopPropagation();
-      const el = wrapRef.current;
-      const rect = el?.getBoundingClientRect();
-      // 气泡在画布坐标系中的位置（含缩放与平移）
-      const cx = item.x * zoom + offset.x;
-      const cy = item.y * zoom + offset.y;
-      const origin = rect ? { x: rect.left + cx, y: rect.top + cy } : { x: cx, y: cy };
+  useLayoutEffect(()=>{
+    const el=wrap.current!;
+    const resize=()=>setViewport({w:el.clientWidth,h:el.clientHeight});
+    const ro=new ResizeObserver(resize);
+    ro.observe(el);
+    resize();
+    const wheel=(e:WheelEvent)=>{
+      e.preventDefault();
+      if(drag.current) return;
+      const r=el.getBoundingClientRect();
+      const unit=e.deltaMode===1?16:e.deltaMode===2?r.height:1;
+      move(zoomAt(target.current,e.clientX-r.left,e.clientY-r.top,e.deltaY*unit),
+        matchMedia("(prefers-reduced-motion: reduce)").matches);
+    };
+    el.addEventListener("wheel",wheel,{passive:false});
+    return ()=>{
+      ro.disconnect();
+      el.removeEventListener("wheel",wheel);
+      cancelAnimationFrame(frame.current);
+      frame.current=0;
+    };
+  },[move]);
+  useLayoutEffect(()=>{setPage(readPage(layerKey));},[layerKey]);
+  const turnPage=(next:number)=>{
+    lastPage.set(layerKey,next);
+    setPage(next);
+  };
+  useLayoutEffect(()=>{
+    drag.current=null;
+    move(home,true);
+    if(stage.current) stage.current.style.transform="none";
+  },[layerKey,current,move]);
+  useEffect(()=>{
+    if (items.length && page>=pages && page===readPage(layerKey)) {
+      lastPage.delete(layerKey);
+      setPage(0);
+    }
+  },[page,pages,items.length,layerKey]);
 
-      // 涟漪起点取实际点击点（不是气泡中心），手感更准
-      const px = rect ? e.clientX - rect.left : cx;
-      const py = rect ? e.clientY - rect.top : cy;
-
-      const dark = document.documentElement.dataset.base === "dark";
-      setRipple({
-        x: px,
-        y: py,
-        at: performance.now(),
-        rgb: glowRgbFromCss(el ?? document.documentElement),
-        dark,
-      });
-
-      // 等波纹扩散一帧再切层，让用户看见"被点中的那一下"
-      window.setTimeout(() => onOpen(item, origin), 240);
-    },
-    [offset, zoom, onOpen]
-  );
-
-  return (
-    <div
-      className="qj-bubble-canvas"
-      ref={wrapRef}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onDoubleClick={() => {
-        setOffset({ x: 0, y: 0 });
-        setZoom(1);
-      }}
-      data-zoomed={zoom < 0.5 ? "tiny" : zoom < 0.7 ? "far" : "near"}
-      role="group"
-      aria-label="气泡视图"
-    >
-      {/* 背景波纹：必须在 .qj-bubble-stage 之外——stage 上挂着拖拽平移/缩放的
-          transform，波纹若在 stage 内会跟着气泡一起被拖动，"背景"就不成立了 */}
-      <WaveLayer settings={waveSettings} />
-
-      {placed.length === 0 && <div className="qj-bubble-empty">{emptyHint}</div>}
-
-      <div
-        className="qj-bubble-stage"
-        style={{
-          transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${zoom})`,
-          // 切层瞬间关掉过渡：新一层应从当前位置直接出现，而不是从上一层的位移滑过来
-          transition: skipTransition.current ? "none" : undefined,
+  return <div ref={wrap} className="qj-bubble-canvas" role="group" aria-label="气泡视图"
+    onPointerDown={e=>{
+      if(e.button!==0 || !e.isPrimary || (e.target as Element).closest("button,nav")) return;
+      const c=camera.current;
+      move(c,true);
+      drag.current={x:e.clientX-c.x,y:e.clientY-c.y,id:e.pointerId,
+        startX:e.clientX,startY:e.clientY,moved:false};
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }}
+    onPointerMove={e=>{
+      const d=drag.current;
+      if(d?.id!==e.pointerId) return;
+      if(Math.hypot(e.clientX-d.startX,e.clientY-d.startY)>3) d.moved=true;
+      if(d.moved) move({x:e.clientX-d.x,y:e.clientY-d.y,z:camera.current.z},true);
+    }}
+    onPointerUp={e=>{
+      const d=drag.current;
+      if(d?.id!==e.pointerId) return;
+      drag.current=null;
+      if(!d.moved && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const r=e.currentTarget.getBoundingClientRect();
+        splash(e.clientX-r.left,e.clientY-r.top);
+      }
+    }}
+    onLostPointerCapture={e=>{if(drag.current?.id===e.pointerId) drag.current=null;}}
+    onDoubleClick={e=>{if(!(e.target as Element).closest("button,nav")) move(home,true);}}>
+    <WaveLayer settings={wave} ripple={ripple}/>
+    {!placed.length && <div className="qj-bubble-empty">{emptyHint}</div>}
+    <div className={"qj-bubble-stage"+(placed.length>12?" is-dense":"")} ref={stage} key={layerKey+":"+current}>
+      {placed.map((b,i)=><button key={b.id} type="button" data-bubble
+        className={"qj-bubble"+(b.ghost?" is-ghost":"")} title={b.title}
+        style={{left:Math.round(b.x-b.size/2),top:Math.round(b.y-b.size/2),width:b.size,height:b.size,
+          "--lag":Math.min(i*38,215)+"ms","--phase":-i*1.81+"s","--period":(8+i%4*.85)+"s",
+          "--title-size":Math.min(19,b.size*.132)+"px"} as CSSProperties}
+        onPointerEnter={e=>breathe(e.currentTarget,2)}
+        onPointerLeave={e=>breathe(e.currentTarget,1)}
+        onPointerMove={e=>{
+          if(e.pointerType==="touch" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+          const btn=e.currentTarget, r=btn.getBoundingClientRect();
+          const x=(e.clientX-r.left)/r.width-.5, y=(e.clientY-r.top)/r.height-.5;
+          btn.style.setProperty("--pull-x",x*10+"px");
+          btn.style.setProperty("--pull-y",y*8+"px");
+          btn.style.setProperty("--light-x",50+x*80+"%");
+          btn.style.setProperty("--light-y",45+y*75+"%");
         }}
-      >
-        {placed.map((b) => (
-          <button
-            key={b.id}
-            type="button"
-            data-bubble
-            className={`qj-bubble${b.ghost ? " is-ghost" : ""}`}
-            style={
-              {
-                left: b.x,
-                top: b.y,
-                // 布局按"不重叠"的保守直径算位置，渲染时用 scale 放大视觉尺寸，
-                // 两者分开以免放大破坏间距约束
-                width: b.size,
-                height: b.size,
-                "--qj-i": b.index,
-                "--qj-bubble-scale": BUBBLE_VISUAL_SCALE,
-              } as CSSProperties
-            }
-            onClick={(e) => handleBubble(b, e)}
-            title={b.title}
-          >
-            <span className="qj-bubble-title">{b.title}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* 数码涟漪：Canvas 像素级波纹（背景被推起来的起伏感），随后层级切换 */}
-      <RippleLayer ripple={ripple} onDone={() => setRipple(null)} />
+        onContextMenu={e=>{if(onManage){e.preventDefault();onManage(b);}}}
+        onKeyDown={e=>{if(e.key==="F2" && onManage){e.preventDefault();onManage(b);}}}
+        onClick={e=>{
+          if(e.detail>1) return;
+          if(matchMedia("(prefers-reduced-motion: reduce)").matches) return onOpen(b);
+          const r=wrap.current!.getBoundingClientRect();
+          const glass=e.currentTarget.querySelector(".qj-orb")!.getBoundingClientRect();
+          const x=glass.left+glass.width/2-r.left, y=glass.top+glass.height/2-r.top;
+          const cover=Math.hypot(Math.max(x,r.width-x),Math.max(y,r.height-y));
+          const origin={x,y,radius:glass.width/2,cover};
+          // 鼠标用触点，键盘激活时从气泡中心起波。展开圆心始终跟随当前玻璃的位置。
+          splash(e.detail ? e.clientX-r.left : origin.x, e.detail ? e.clientY-r.top : origin.y);
+          onOpen(b,origin);
+        }}>
+        <span className="qj-orb">
+          <span className="qj-bubble-title">{b.title}</span>
+          {b.meta && <span className="qj-orb-meta">{b.meta}</span>}
+        </span>
+      </button>)}
     </div>
-  );
+    {pages>1 && <nav className="qj-orb-pages" aria-label="气泡分页">
+      <button disabled={!current} onClick={()=>turnPage(current-1)} aria-label="上一页">‹</button>
+      <span>{current+1} / {pages}</span>
+      <button disabled={current===pages-1} onClick={()=>turnPage(current+1)} aria-label="下一页">›</button>
+    </nav>}
+    <RippleLayer ripple={ripple} onDone={clearRipple}/>
+  </div>;
 }

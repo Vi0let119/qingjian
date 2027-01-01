@@ -1,197 +1,48 @@
-/* ============================================================
-   碎片窗口（精简小窗 · 「植物园·纸张」）
-   精修要点：
-   - 标题行只留一枚绿色叶芽，文字退回墨色，避免整行都在"喊"
-   - 关闭按钮移除后，右侧只留「返回主界面」，与发丝边距对齐
-   - 边界全部改为发丝线，正文留白与主窗口书写区呼应
-   ============================================================ */
-
-.qj-fragment {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  /* v2：小窗是悬在桌面上的一张纸（最亮那档） */
-  background: var(--qj-paper-2);
-  color: var(--qj-text);
-  overflow: hidden;
-}
-
-/* 模块内容层转纵向 flex：header + 编辑器正确分高（编辑器 flex:1 可滚动），
-   否则编辑器 height:100% + header 会整体溢出被裁 */
-.qj-fragment > .qj-module-content {
-  display: flex;
-  flex-direction: column;
-}
-
-.qj-fragment .qj-editor {
-  flex: 1;
-  min-height: 0;
-  height: auto;
-}
-
+/* 碎片小窗最小 300 × 200。书写区独立滚动，两个操作区不随正文缩放。 */
+.qj-fragment { height:100%;overflow:hidden;--pad:clamp(14px,5vw,24px) }
+.qj-fragment > .qj-module-content {display:flex;flex-direction:column}
 .qj-frag-header {
-  display: flex;
-  align-items: center;
-  gap: var(--qj-sp-2);
-  /* 左侧 16px 与工具栏、正文首字共用同一竖轴；右侧 14px 留出按钮热区边距 */
-  padding: 10px 14px 10px 16px;
-  /* 不画下边框：与工具栏合并为一个"标题+工具"区块，整块底部只留一条发丝线 */
-  flex-shrink: 0;
-  user-select: none;
+  display:flex;align-items:center;flex:none;gap:8px;padding:14px var(--pad) 6px;
+  color:var(--qj-text);white-space:nowrap
 }
-
-.qj-frag-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 0.86rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  /* 主色只给叶芽，文字退回墨色——避免整行都在"喊" */
-  color: var(--qj-ink-1);
+.qj-frag-title {display:flex;align-items:center;gap:6px;font-size:clamp(16px,1.15rem,19px);font-weight:600;letter-spacing:.045em}
+.qj-frag-title svg {color:var(--qj-hot)}
+.qj-frag-time,.qj-frag-status {font-size:clamp(12px,.92rem,14px);color:var(--qj-text-secondary);font-variant-numeric:tabular-nums}
+.qj-frag-status {margin-left:auto;display:flex;align-items:center;gap:5px;margin-right:4px}
+.qj-frag-status:not(:empty):not(.qj-frag-error)::before {content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.qj-frag-status.qj-frag-saved {color:var(--qj-hot)}
+.qj-frag-status button {border:none;background:transparent;color:var(--qj-danger);padding:0;font:inherit;text-decoration:underline}
+.qj-frag-header>button {
+  display:grid;place-items:center;flex:none;height:34px;width:34px;padding:0;
+  border:0;border-radius:calc(var(--qj-r-sm) + 2px);transition:transform .16s,background .16s
 }
-
-/* 标题前的小叶芽：全窗口唯一的绿色记号 */
-.qj-frag-title svg {
-  color: var(--qj-primary);
-  flex-shrink: 0;
+.qj-frag-open-main {background:var(--qj-hover);color:var(--qj-text)}
+.qj-frag-new {background:var(--qj-primary);color:var(--qj-on-primary);box-shadow:0 2px 6px var(--qj-wash)}
+.qj-frag-header>button svg {stroke-width:1.9}
+.qj-frag-open-main:hover {background:var(--qj-wash);color:var(--qj-hot)}
+.qj-frag-new:hover {filter:brightness(1.08)}
+.qj-frag-header>button:active {transform:scale(.94)}
+.qj-fragment .qj-editor {--writing-width:calc(100% - 2 * var(--pad));flex:1;min-height:0;height:auto}
+.qj-fragment .qj-tool-row {order:1;min-height:auto;border:0;margin-block:5px 13px}
+.qj-fragment .qj-editor .qj-tool-row .qj-menubar {
+  width:100%;padding:5px 7px;gap:3px;flex-wrap:nowrap;border-radius:calc(var(--qj-r-sm) + 5px);
+  background:color-mix(in srgb,var(--qj-hot) 6%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--qj-hot) 6%,transparent)
 }
-
-/* 时间：比标题轻一档，作为次要信息 */
-/* 时间做成"胶囊"而不是裸文字：小元素也能提供精致度 */
-.qj-frag-time {
-  padding: 2px 8px;
-  border-radius: var(--qj-r-full);
-  background: var(--qj-ink-100);
-  font-size: 0.72rem;
-  color: var(--qj-ink-600);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
-  line-height: 1.5;
+.qj-fragment .qj-menubar-btn {padding:0;width:34px;height:32px;flex:none}
+.qj-fragment .qj-menubar-btn:is(:hover,.is-active):enabled {color:var(--qj-hot);background:var(--qj-wash)}
+.qj-fragment .qj-history {margin-left:auto;padding:0}
+.qj-fragment .qj-history::before {display:none}
+.qj-fragment .qj-editor-content.qj-editor-compact {font-size:calc(var(--qj-fragment-size) * var(--qj-zoom));padding:11px 0 14px;min-height:100%}
+.qj-fragment .qj-editor-content p.is-editor-empty:first-child::before {font-style:normal;color:var(--qj-text-secondary)}
+.qj-frag-error-center {display:grid;place-items:center;height:100%;padding:16px}
+.qj-frag-error-line {font-size:var(--qj-caption);color:var(--qj-danger);margin:0 var(--pad);max-height:25vh;overflow:auto;overflow-wrap:anywhere;cursor:pointer}
+@media (max-width:340px) {
+ .qj-frag-header {gap:5px}
+ .qj-frag-status,.qj-frag-time {font-size:12px}
+ .qj-frag-title {font-size:16px;gap:3px}
 }
-
-.qj-frag-status {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 0.72rem;
-  color: var(--qj-ink-3);
-  opacity: 0;
-  transition: opacity var(--qj-t-base) ease;
-}
-
-.qj-frag-status::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--qj-ink-3);
-}
-
-.qj-frag-status:not(.qj-frag-clean) {
-  opacity: 1;
-}
-
-/* 保存中：呼吸的小点 */
-.qj-frag-dirty::before {
-  background: var(--qj-accent);
-  animation: qj-save-pulse 1.1s ease-in-out infinite;
-}
-
-.qj-frag-saved {
-  color: var(--qj-primary);
-}
-
-.qj-frag-saved::before {
-  background: var(--qj-primary);
-}
-
-.qj-frag-error {
-  color: var(--qj-danger);
-}
-
-.qj-frag-error::before {
-  background: var(--qj-danger);
-}
-
-/* ---------- 返回主界面（唯一按钮，位置固定） ---------- */
-
-.qj-frag-open-main {
-  border: 1px solid transparent;
-  background: transparent;
-  cursor: pointer;
-  width: 26px;
-  height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--qj-r-sm);
-  color: var(--qj-ink-2);
-  flex-shrink: 0;
-  transition: background var(--qj-t-fast) var(--qj-ease), color var(--qj-t-fast) var(--qj-ease),
-    border-color var(--qj-t-fast) var(--qj-ease), transform 0.1s var(--qj-ease);
-}
-
-.qj-frag-open-main:hover {
-  background: var(--qj-primary-soft);
-  border-color: var(--qj-hairline-strong);
-  color: var(--qj-primary);
-}
-
-.qj-frag-open-main:active {
-  transform: scale(0.94);
-}
-
-/* ---------- 状态页 / 错误条 ---------- */
-
-.qj-frag-error-center {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  font-size: 0.82rem;
-  color: var(--qj-ink-2);
-  padding: var(--qj-sp-4);
-  text-align: center;
-}
-
-.qj-frag-error-line {
-  padding: 6px 12px;
-  margin: 6px 10px 0;
-  background: var(--qj-danger);
-  color: #fff;
-  font-size: 0.76rem;
-  border-radius: var(--qj-r-xs);
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ---------- 小窗内的编辑器微调 ---------- */
-
-.qj-fragment .qj-menubar {
-  padding: 6px calc(16px * var(--qj-zoom));
-  gap: 2px;
-  /* 与 header 之间只留一条发丝线（header 自带下边框）：
-     原来两者各画一条，14px 间距内出现"双线夹心"，显得繁琐 */
-  border-bottom: 1px solid var(--qj-hairline);
-  background: transparent;
-}
-
-.qj-fragment .qj-menubar-btn {
-  min-width: 28px;
-  height: 26px;
-  border-radius: var(--qj-r-xs);
-}
-
-.qj-fragment .qj-editor-scroll {
-  scrollbar-gutter: stable;
-}
-
-/* 占位文案：窄窗里不做斜体，读起来更安静 */
-.qj-fragment .qj-editor-content p.is-editor-empty:first-child::before {
-  font-style: normal;
-  letter-spacing: 0.01em;
+@media (max-height:250px) {
+ .qj-frag-header {padding-block:7px 0}
+ .qj-fragment .qj-tool-row {margin-block:2px 7px}
+ .qj-fragment .qj-editor .qj-tool-row .qj-menubar {padding-block:2px}
 }

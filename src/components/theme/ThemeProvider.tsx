@@ -1,13 +1,14 @@
 // 主题注入层：把 tokens 写入 :root CSS 变量，并订阅 Rust 的 theme://changed 广播
 // （设置窗口点"应用"后，所有窗口 200ms 内即时换肤）。
 import { useEffect, useState, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, type AppSettings, type ThemeConfig } from "../../lib/api";
+import { watchSnapshot } from "../../lib/windowSnapshot";
+import { useAppSettings } from "../../stores/useAppSettings";
+import { api, type ThemeConfig } from "../../lib/api";
 import { lineSpacingCssValue, normalizeLineSpacing } from "../../lib/lineSpacing";
 import { useThemeStore } from "../../stores/useThemeStore";
 import { mixHex } from "../../lib/contrast";
 import { absToDataUri } from "../../lib/dataUri";
-import { bodyFontSize } from "../../lib/fontScale";
+import { appearanceVars, resolveAppearance } from "../../lib/appearance";
 import { bubblePalette } from "../../lib/themePalette";
 
 /** tokens → CSS 变量映射 */
@@ -112,62 +113,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     };
   }, [windowImage]);
 
-  // 初始加载 + 订阅广播
-  useEffect(() => {
-    let disposed = false;
-    void api.themeGet().then((c) => {
-      if (!disposed) setConfig(c);
-    });
-    let unlisten: (() => void) | null = null;
-    void listen<ThemeConfig>("theme://changed", (e) => {
-      setConfig(e.payload);
-    }).then((un) => {
-      if (disposed) un();
-      else unlisten = un;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [setConfig]);
-
-  // 界面字体缩放（通用设置）：写入基准字号变量，各窗口加载时读取，
-  // 设置窗口改动后经 settings://changed 广播即时同步。
-  // 坑：不能用 documentElement.style.zoom——元素坐标系会随之改变，
-  // WebView2 计算 IME 候选窗位置时拿不到缩放映射，中文输入法候选框会跑到窗口左上角。
-  // 改为 font-size 基准变量 + rem/em 布局，文字真正放大且不移动任何坐标系。
-  const [fontScale, setFontScale] = useState(1);
-  // 书写行间距倍率（设置 → 书写行间距）。与字体缩放同一套广播机制。
-  const [lineSpacing, setLineSpacing] = useState(1);
-  useEffect(() => {
-    let disposed = false;
-    void api
-      .settingsGet()
-      .then((s) => {
-        if (disposed) return;
-        setFontScale(s.uiFontScale ?? 1);
-        setLineSpacing(normalizeLineSpacing(s.lineSpacing));
-      })
-      .catch(() => {});
-    let unlisten: (() => void) | null = null;
-    void listen<AppSettings>("settings://changed", (e) => {
-      setFontScale(e.payload.uiFontScale ?? 1);
-      setLineSpacing(normalizeLineSpacing(e.payload.lineSpacing));
-    }).then((un) => {
-      if (disposed) un();
-      else unlisten = un;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    // 只设基准字号，不设 zoom。html 字号 = 14px × scale，正文用 rem 继承。
-    document.documentElement.style.fontSize = `${14 * fontScale}px`;
-    document.documentElement.style.setProperty("--qj-font-scale", String(fontScale));
-  }, [fontScale]);
+  const settings = useAppSettings((s) => s.settings);
+  const receive = useAppSettings((s) => s.receive);
+  const fontScale = Math.min(1.5, Math.max(.85, settings?.uiFontScale ?? 1));
+  const lineSpacing = normalizeLineSpacing(settings?.lineSpacing);
+  useEffect(() => watchSnapshot("theme://changed", api.themeGet, setConfig), [setConfig]);
+  useEffect(() => watchSnapshot("settings://changed", api.settingsGet, receive, (error) => {
+    useAppSettings.setState({ error: "读取设置失败。" + String(error) });
+  }), [receive]);
 
   useEffect(() => {
     // 行距也是"改布局属性"，不用 transform/zoom，不影响 IME 坐标系。
@@ -182,18 +135,27 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (!cfg) return;
     const root = document.documentElement;
     // 供 Canvas 等非 CSS 渲染层判断明暗（涟漪高光强度、阴影方向）
+    const a = resolveAppearance(cfg);
     root.dataset.base = cfg.base;
+    root.dataset.style = a.style;
+    root.dataset.edge = a.edge;
+    root.dataset.density = a.density;
+    root.style.colorScheme = cfg.base;
+    root.style.fontSize = `${a.uiSize * fontScale}px`;
+    root.style.setProperty("--qj-font-scale", String(fontScale));
     for (const [varName, getter] of Object.entries(TOKEN_VARS)) {
       root.style.setProperty(varName, getter(cfg));
     }
+    const vars = appearanceVars(cfg);
+    for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
     // 窗口级效果（Mica/亚克力）要求 webview 背景透明才可见；
     // 无效果时回退主题渐变色（系统关闭透明效果等场景）
     document.body.style.background =
       cfg.window.effect !== "none" ? "transparent" : "var(--qj-bg)";
     document.body.style.backgroundImage =
       cfg.window.effect !== "none" ? "" : "var(--qj-window-gradient)";
-    document.body.style.fontFamily = cfg.tokens.font.family;
-    document.body.style.fontSize = bodyFontSize(cfg.tokens.font.size, fontScale);
+    document.body.style.fontFamily = vars["--qj-font-family"];
+    document.body.style.fontSize = "1rem";
   }, [cfg, fontScale]);
 
   // 全窗口背景图开启标记（body class 驱动模块毛玻璃与面板层级）

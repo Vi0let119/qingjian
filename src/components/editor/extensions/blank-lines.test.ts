@@ -15,6 +15,7 @@ import {
   createImageExtension,
   createMarkdownExtension,
   restoreBlankParagraphs,
+  rewriteImageSrcs,
   serializeMarkdown,
 } from "./markdown";
 
@@ -65,6 +66,16 @@ function saveReloadSave(md: string): string {
 }
 
 describe("空行保留", () => {
+  it("保存空段时仍保留图片的相对路径映射", () => {
+    const saved = withEditor("正文\n\n<p></p>\n\n![](../../attachments/a.png)", (e) => {
+      rewriteImageSrcs(e, () => "data:image/png;base64,QUJD");
+      return serializeMarkdown(e, () => "../../attachments/a.png");
+    });
+    expect(saved).toContain("../../attachments/a.png");
+    expect(saved).not.toContain("data:image");
+    expect(withEditor(saved, countBlanks)).toBe(1);
+  });
+
   it("单个空行（段落间隔）稳定", () => {
     expect(saveReloadSave("第一段\n\n第二段")).toBe("第一段\n\n第二段");
   });

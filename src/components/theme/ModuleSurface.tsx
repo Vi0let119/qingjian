@@ -9,7 +9,6 @@ import { useThemeStore } from "../../stores/useThemeStore";
 import { autoTextColor, contrastRatio, dominantColor, hexToRgba } from "../../lib/contrast";
 import { absToDataUri } from "../../lib/dataUri";
 import { assetSrcToAbs } from "../../lib/paths";
-import "./module-surface.css";
 
 export interface ModuleSurfaceProps {
   /** 模块名（sidebar/noteList/tabs/editor/fragment/settings 等） */
@@ -116,18 +115,10 @@ export function ModuleSurface({ module, className, style, children }: ModuleSurf
     return { vars: out, hasImage };
   }, [cfg, m, solidColor, displayImage, sampled]);
 
-  if (!cfg || !m) {
-    return (
-      <div className={`qj-module ${className ?? ""}`} style={style}>
-        {children}
-      </div>
-    );
-  }
-
   // 全窗口背景图开启 → 所有模块一律毛玻璃（模块自有图/纯色均让位给全局壁纸）
   const windowImageOn = !!cfg?.window.backgroundImage;
   const frosted = windowImageOn;
-  const frostedBg = frosted
+  const frostedBg = frosted && cfg
     ? hexToRgba(solidColor ?? cfg.tokens.color.surface, 0.6)
     : undefined;
 
@@ -139,6 +130,8 @@ export function ModuleSurface({ module, className, style, children }: ModuleSurf
   return (
     <div
       className={`qj-module ${className ?? ""}${frosted ? " qj-module-frosted" : ""}`}
+      data-solid={solidColor ? "true" : undefined}
+      data-custom-ink={m?.textColor || solidColor || hasImage ? "true" : undefined}
       data-has-image={!frosted && hasImage ? "true" : undefined}
       style={{
         ...style,

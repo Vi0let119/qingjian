@@ -2,6 +2,42 @@
 
 > 完整实现计划见 [plan.md](./plan.md)。本文件记录**已完成/进行中/下一步**，供后续会话续接。
 
+## 工作区改动（2027-01-02，未发版：外观系统 + 保存/同步重构）
+
+这轮改动在工作区完成并首次提交推送，版本号仍是 v0.1.10。详细设计见 [docs/architecture.md](./docs/architecture.md) 与 [docs/bubble-view.md](./docs/bubble-view.md)。
+
+**✅ 外观系统**
+
+- 新增 `src/lib/appearance.ts`：五种风格（极简/纸笺/沉浸/典藏/玻璃），按配色推荐默认风格；分隔（色差/细线/无边界）、密度（紧凑/标准/舒适）、界面字体（系统默认/等线/宋体）、正文字体（黑体/宋体/楷体/仿宋）、界面/正文/碎片字号（默认 14/18/16 px）、行距（默认 1.8）；标题字体随风格。三窗口共用同一份 CSS 变量。
+- `ThemeConfig` 新增可选 `appearance` 字段，旧主题缺省仍能加载。切换内置配色只换色板，保留用户的分隔、密度、排版和模块背景；自定义方案完整载入。
+- 设置窗口新增「外观」面板（`AppearancePanel`）与配色收藏（`AppSettings.favoriteThemes`）。样式入口集中到 `src/styles/`，各窗口按固定顺序导入，避免发布构建的样式优先级漂移。
+- 正文/次要文字/强调色经 `readable()` 向目标色混合，直到在纸面和侧栏上的对比度都 ≥ 4.6。
+
+**✅ 保存与设置同步**
+
+- 前端 `createAutosave`：同一文档一次只写一次盘，写入期间的新编辑在前一次返回后继续写；失败时保留待保存标记。`useWindowSave` 统一 Ctrl+S 与关窗：关窗时先 `inert` 根节点并等待全部保存，失败则取消关闭，可重试。
+- `useAppSettings` 把设置修改合并到一个队列，写入失败会并回待保存项；`watchSnapshot` 先订阅广播再读初始快照，迟到的初始值不覆盖已收到的广播。
+- Rust `settings_set` 的读取、合并、写盘、广播在同一把锁内完成；设置文件损坏时报错并保留原文件。`theme_get` 改读 `ThemeState`；保存/删除自定义方案时保护 `active` 与内置/旧内置名（不区分大小写）。
+
+**✅ 存储与多窗口**
+
+- 笔记：`NOTE_WRITER` 串行化路径变更与索引更新；`create_note` 用 `File::create_new` 防并发重名；`rename_notebook` 返回清洗后的磁盘名并迁移创建时间索引；`save_note` 只更新已存在文件，迟到的保存不会复活已改名或删除的笔记；创建时间索引损坏时保留原件；搜索计入标题命中。
+- 每日碎片：`DailyState` 以窗口标签为键持有会话，注册、读改写、注销、按日删除共用一把锁；跨日先写新日期再清理旧日期，清理失败可重试；清理只删除轻笺自己的空标记块，保留用户标题与不成对标记。窗口注销统一放到 `Destroyed` 钩子。
+- 单实例（`src-tauri/src/instance.rs`）：Windows 下按规范化后的数据目录申请命名信号量，重复启动只向信号量加一后退出，首进程每收到一次就新开一个碎片窗口；`new_fragment` 命令统一创建流程（快捷键、重复启动、启动碎片）。
+- 预览版：新增 `src-tauri/tauri.preview.conf.json` 与 `npm run build:preview`，产品名「轻笺预览版」、标识 `com.qingjian.preview`、数据目录 `%APPDATA%\轻笺预览版\`；常规构建仍用 `%APPDATA%\轻笺\`。两个构建共用编译输出路径，重新构建前先另存需要保留的程序。
+
+**✅ 气泡视图**
+
+- 画布按可用空间排布：一到三个居中或环形，四到七个时首个居中，更多时错行排列并分页；滚轮围绕指针缩放，拖动空白处平移，双击空白处复位；右键或 F2 可改名、删除。
+- 气泡形变、悬停呼吸、玻璃染色、触点涟漪重做；系统减少动态效果时停用这些动画。详见 `docs/bubble-view.md`。
+
+**验证（2027-01-02 推送前实跑）**
+
+- `npm test`：**128 passed / 18 files**
+- `npm run build`：通过（tsc + vite，283 modules）
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`：**60 passed / 0 failed**
+- 未跑：`npm run build:preview` 与 `tests/windows/check-sync.ps1`（GUI 自动化脚本）。本轮未发版，GitHub Release 安装包仍是 v0.1.10。
+
 ## ✅ 已修复（2026-11-20）：输入法候选窗跑到左上角 —— 根因是 wry 0.55.1 里的一行 MoveFocus
 
 **结论修正**：11-09 那轮把这个问题判成「WebView2 上游无解、只能等微软」是**错的**。真正的根因在本项目依赖的 **wry 0.55.1** 里，上游已在 wry 0.57.2 修复，我们只是版本太旧没拿到。

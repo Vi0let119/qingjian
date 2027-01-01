@@ -1,0 +1,41 @@
+@import "./base.css";
+@import "../components/editor/editor.css";
+@import "../components/bubble/bubble.css";
+@import "../components/bubble/workspace.css";
+@import "../windows/main/onboarding.css";
+@import "../windows/main/main.css";
+@import "./appearance.css";
+
+.qj-note-heading {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:12px}
+.qj-note-heading>div {grid-column:1/-1}
+.qj-note-heading nav {display:flex;gap:3px;margin-top:4px}
+.qj-note-heading button,.qj-note-more,.qj-tab-title,.qj-start-delete {
+  border:0;background:transparent;font:inherit;color:inherit;padding:0;
+}
+.qj-note-heading button,.qj-note-more {
+  display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:var(--qj-r-sm);
+  color:var(--qj-text-secondary);transition:background .16s,color .16s
+}
+.qj-note-heading button:hover,.qj-note-more:hover {color:var(--qj-hot);background:var(--qj-wash)}
+.qj-note-heading button:last-child:hover,.qj-start-delete:hover {
+  background:color-mix(in srgb,var(--qj-danger) 11%,transparent);color:var(--qj-danger)
+}
+.qj-note-row {position:relative}
+.qj-note-row .qj-nb-note {padding-right:32px}
+.qj-note-more {position:absolute;right:3px;top:50%;transform:translateY(-50%);width:26px;height:26px;opacity:0}
+.qj-note-row:is(:hover,:focus-within) .qj-note-more,.qj-nb-note.is-active+.qj-note-more {opacity:1}
+.qj-tab-title {min-width:0;white-space:nowrap}
+.qj-action-dialog {
+  width:min(380px,90vw);border:1px solid var(--qj-hairline);border-radius:calc(var(--qj-r-sm) + 6px);
+  background:var(--qj-sheet);color:var(--qj-text);box-shadow:0 16px 56px #0002;
+  padding:24px;overflow-wrap:anywhere
+}
+.qj-action-dialog::backdrop {background:#101b2044}
+.qj-action-dialog h2 {margin:0 0 12px;font:600 1.32rem var(--qj-title-font)}
+.qj-action-dialog p {margin:8px 0;color:var(--qj-text-secondary);line-height:1.6}
+.qj-action-dialog input {width:100%;font-size:1rem;color:inherit;background:var(--qj-side);height:42px}
+.qj-action-dialog input:focus {outline:none;box-shadow:none;border:1px solid var(--qj-hot)}
+.qj-action-dialog footer {display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.qj-start-delete,.qj-action-dialog [role=alert] {color:var(--qj-danger);font-size:var(--qj-caption)}
+.qj-start-delete {margin-right:auto;border-radius:var(--qj-r-sm);padding-inline:6px}
+.qj-action-dialog .qj-btn-danger {background:var(--qj-danger);color:white}

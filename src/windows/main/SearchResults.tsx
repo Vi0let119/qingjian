@@ -32,6 +32,7 @@ function highlight(text: string, query: string) {
 }
 
 export function SearchResults() {
+  const changingPaths = useNoteStore(s => s.changingPaths);
   const query = useFragmentStore((s) => s.searchQuery);
   const openNote = useNoteStore((s) => s.openNote);
   const setPendingReveal = useNoteStore((s) => s.setPendingReveal);
@@ -43,24 +44,32 @@ export function SearchResults() {
   // 防抖：输入停下来再查，避免每敲一个字就扫全盘
   useEffect(() => {
     const q = query.trim();
-    if (!q) {
+    if (!q || changingPaths) {
       setHits([]);
       setError(null);
       return;
     }
+    let stale = false;
     setLoading(true);
-    const timer = window.setTimeout(() => {
-      api
-        .searchAllNotes(q, 200)
-        .then((res) => {
-          setHits(res);
-          setError(null);
-        })
-        .catch((e) => setError(String(e)))
-        .finally(() => setLoading(false));
+    setHits([]);
+    setError(null);
+    const timer = window.setTimeout(async () => {
+      try {
+        if (!(await useNoteStore.getState().flushAll())) throw new Error("有笔记保存失败，请先保存再搜索。");
+        if (stale) return;
+        const res = await api.searchAllNotes(q, 200);
+        if (!stale) setHits(res);
+      } catch (e) {
+        if (!stale) setError(String(e));
+      } finally {
+        if (!stale) setLoading(false);
+      }
     }, 280);
-    return () => window.clearTimeout(timer);
-  }, [query]);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, changingPaths]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, SearchHit[]>();

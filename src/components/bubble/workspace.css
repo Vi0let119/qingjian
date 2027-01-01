@@ -111,60 +111,33 @@
   transform: translateY(0) scale(0.98);
 }
 
-/* ---------- 展开过渡：气泡被"吹大"成纸面 ---------- */
+.qj-crumb.is-current {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:var(--qj-control)}
+.qj-crumb-action,.qj-crumb:not(.is-current) {flex:none}
 
-.qj-bubble-expand {
-  position: fixed;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
+.qj-main-writing .qj-bubble-workspace {
+  isolation: isolate;
+  position: absolute;
+  inset: 0;
   pointer-events: none;
-  background:
-    radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0) 60%),
-    radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--qj-primary) 16%, transparent), color-mix(in srgb, var(--qj-primary) 7%, transparent));
-  box-shadow: 0 18px 40px -16px color-mix(in srgb, var(--qj-ink-900) 40%, transparent);
-  color: var(--qj-primary);
-  font-size: 0.92rem;
-  font-weight: 600;
-  overflow: hidden;
-  white-space: nowrap;
-  /* 放大到铺满内容区，圆角从 50% 收到纸页圆角，像一张纸被摊开 */
-  animation: qj-expand-to-page 0.42s var(--qj-ease-out) forwards;
 }
-
-.qj-bubble-expand span {
-  animation: qj-expand-fade 0.3s var(--qj-ease-out) forwards;
+.qj-main-writing .qj-bubble-workspace + .qj-writing-surface {
+  position: relative;
+  z-index: 1;
+  background-color: var(--qj-sheet);
+  animation: qj-expand-to-page .38s cubic-bezier(.35,.05,.15,1) .12s backwards;
 }
-
+.qj-main-writing .qj-bubble-workspace ~ .qj-writing-dock {
+  animation: qj-dock-arrive .18s ease-out .29s backwards;
+}
+@keyframes qj-dock-arrive {
+  from { opacity: 0; transform: translateY(6px); }
+}
 @keyframes qj-expand-to-page {
-  from {
-    transform: scale(1);
-    border-radius: 50%;
-    opacity: 1;
-  }
-  to {
-    transform: scale(9);
-    border-radius: 14%;
-    opacity: 0;
-  }
+  from { clip-path: circle(var(--open-r) at var(--open-x) var(--open-y)); opacity: 0; }
+  26% { opacity: 1; }
+  to { clip-path: circle(var(--open-cover) at var(--open-x) var(--open-y)); }
 }
-
-@keyframes qj-expand-fade {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .qj-bubble-expand {
-    animation-duration: 0.12s;
-  }
-  .qj-bubble-expand span {
-    animation-duration: 0.1s;
-  }
+  .qj-main-writing .qj-bubble-workspace ~ .qj-writing-dock,
+  .qj-main-writing .qj-bubble-workspace + .qj-writing-surface { animation: none; }
 }

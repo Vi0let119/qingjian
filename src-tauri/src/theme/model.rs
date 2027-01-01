@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase")]
 pub struct ThemeConfig {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
     /// 预设 id（用户自定义后仍保留来源 id）
     pub name: String,
     /// light | dark（影响对比度候选色顺序）
@@ -16,6 +18,20 @@ pub struct ThemeConfig {
     pub tokens: Tokens,
     /// 模块名 → 模块配置（sidebar/noteList/tabs/editor/fragment/settings）
     pub modules: BTreeMap<String, ModuleConfig>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Appearance {
+    pub style: Option<String>,
+    pub edge: Option<String>,
+    pub density: Option<String>,
+    pub ui_font: Option<String>,
+    pub body_font: Option<String>,
+    pub ui_size: Option<u8>,
+    pub body_size: Option<u8>,
+    pub fragment_size: Option<u8>,
+    pub line_height: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -161,9 +177,22 @@ fn is_css_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn appearance_roundtrip_includes_custom_typography() {
+        let mut cfg = base_config();
+        let legacy = serde_json::to_string(&cfg).unwrap();
+        assert!(!legacy.contains("appearance"));
+        cfg.appearance = Some(serde_json::from_str(r#"{"style":"paper","edge":"none","uiFont":"deng","bodySize":20,"fragmentSize":17,"lineHeight":1.65}"#).unwrap());
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let restored: ThemeConfig = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_string(&restored).unwrap(), saved);
+        assert_eq!(restored.appearance.unwrap().fragment_size, Some(17));
+    }
+
     fn base_config() -> ThemeConfig {
         ThemeConfig {
             version: 1,
+            appearance: None,
             name: "test".into(),
             base: "light".into(),
             window: WindowEffectConfig {

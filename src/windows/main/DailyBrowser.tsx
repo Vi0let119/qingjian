@@ -13,6 +13,7 @@ import { confirmAction } from "../../lib/confirm";
 import { useWheelScroll } from "../../lib/useWheelScroll";
 
 interface LoadedDay {
+  revision: number;
   day: string;
   content: string;
   absPath: string;
@@ -29,47 +30,81 @@ export function DailyBrowser() {
   const daysRef = useRef<HTMLElement>(null);
   useWheelScroll(daysRef);
 
-  useEffect(() => {
-    api
-      .dailyListDays()
-      .then((list) => {
-        setDays(list);
-        // 自动选中最近一天（列表按时间倒序）
-        setSelected((cur) => cur ?? list[0] ?? null);
-      })
-      .catch(console.error);
-  }, []);
-
-  // 碎片保存/窗口关闭时 Rust 广播 daily://changed → 实时刷新（否则显示旧内容）
+  // 先监听再读取。普通更新只通知涉及的日期，删除或异常时才重新枚举目录。
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
-    void listen("daily://changed", () => {
-      void api.dailyListDays().then((list) => {
-        if (disposed) return;
-        setDays(list);
-        setSelected((cur) => cur ?? list[0] ?? null);
-        setReloadTick((t) => t + 1); // 触发当前选中日的重新加载
-      });
-    }).then((un) => {
-      if (disposed) un();
-      else unlisten = un;
+    let off: (() => void) | undefined;
+    let listing = false;
+    let again = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reload = () => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!disposed) setReloadTick((t) => t + 1);
+      }, 60);
+    };
+
+    async function refreshList() {
+      if (listing) {
+        again = true;
+        return;
+      }
+      listing = true;
+      try {
+        do {
+          again = false;
+          const list = await api.dailyListDays();
+          if (disposed) return;
+          if (again) continue;
+          setDays(list);
+          setSelected((cur) => cur && list.includes(cur) ? cur : list[0] ?? null);
+          if (selectedRef.current && list.includes(selectedRef.current)) reload();
+        } while (again);
+      } catch (error) {
+        if (!disposed) useFragmentStore.setState({ error: "读取碎片列表失败。" + String(error) });
+      } finally {
+        listing = false;
+      }
+    }
+
+    void listen<string[] | null>("daily://changed", ({ payload }) => {
+      if (disposed) return;
+      if (!payload || listing) {
+        void refreshList();
+        return;
+      }
+      setDays((prev) => Array.from(new Set([...payload, ...prev])).sort().reverse());
+      setSelected((cur) => cur ?? payload[0] ?? null);
+      if (selectedRef.current && payload.includes(selectedRef.current)) reload();
+    }, { target: "main" }).then((unlisten) => {
+      if (disposed) unlisten();
+      else off = unlisten;
+    }).catch((e) => {
+      if (!disposed) useFragmentStore.setState({ error: "订阅碎片更新失败。" + String(e) });
+    }).finally(() => {
+      if (!disposed) void refreshList();
     });
     return () => {
       disposed = true;
-      unlisten?.();
+      clearTimeout(timer);
+      off?.();
     };
   }, []);
 
   useEffect(() => {
     if (!selected) return;
     let alive = true;
-    setLoaded(null);
+    setLoaded((last) => last?.day === selected ? last : null);
     setLoadError(null);
     api
       .dailyRead(selected)
       .then((r) => {
-        if (alive) setLoaded({ day: selected, content: r.content, absPath: r.absPath });
+        if (!alive) return;
+        setLoaded((last) => last?.day === selected && last.content === r.content
+          ? last : { ...r, day: selected, revision: reloadTick });
       })
       .catch((e) => {
         if (alive) setLoadError(String(e));
@@ -110,12 +145,9 @@ export function DailyBrowser() {
                 onClick={(e) => {
                   e.stopPropagation();
                   confirmAction(`删除 ${day} 的全部碎片记录？此操作不可恢复。`, () => {
-                    void api.dailyDeleteDay(day).then(() => {
-                      if (selected === day) {
-                        setSelected(null);
-                        setLoaded(null);
-                      }
-                    });
+                    void api.dailyDeleteDay(day).catch((e) =>
+                      useFragmentStore.setState({ error: String(e) })
+                    );
                   });
                 }}
               >
@@ -131,13 +163,12 @@ export function DailyBrowser() {
             </div>
           ) : loadError ? (
             <div className="qj-empty">读取失败：{loadError}</div>
-          ) : !loaded ? (
+          ) : loaded?.day !== selected ? (
             <div className="qj-empty">加载中…</div>
           ) : (
             <TipTapEditor
-              // key 含 reloadTick：刷新时强制重挂载，否则 initialContent 不生效、
-              // 编辑器永远显示首次加载的旧内容
-              key={`${loaded.day}-${reloadTick}`}
+              // 内容确实变化后才替换只读编辑器，后台读取期间保留上一版。
+              key={loaded.day + "-" + loaded.revision}
               initialContent={loaded.content}
               readonly
               onSave={async () => {}}

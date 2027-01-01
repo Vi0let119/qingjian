@@ -1,0 +1,159 @@
+/* 三个窗口共用外观。边界只画在分栏和工具区的一侧，主题自定义背景优先。 */
+:root {
+  --qj-hairline: color-mix(in srgb,var(--qj-text) 13%,transparent);
+  --qj-hover: color-mix(in srgb,var(--qj-text) 6%,transparent);
+  --qj-wash: color-mix(in srgb,var(--qj-hot) 13%,transparent);
+  --qj-caption: clamp(12px,.93rem,18px);
+  --qj-small: clamp(12px,.86rem,17px);
+  --qj-control: clamp(32px,2.5rem,45px);
+  --qj-gutter: clamp(16px,4vw,60px);
+}
+:root[data-base] { --qj-hairline: color-mix(in srgb,var(--qj-text) 13%,transparent); }
+button, input, select { font-family:inherit }
+button { cursor:pointer }
+button:disabled { cursor:default }
+input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color:var(--qj-hot) }
+.qj-input,.qj-btn,.qj-btn-primary,.qj-btn-danger {
+  font-size:var(--qj-caption); height:var(--qj-control); border-radius:var(--qj-r-sm);
+  box-shadow:none; padding-inline:12px;
+}
+.qj-btn-primary,.qj-btn-primary:hover,.qj-fragment-btn:not(.qj-fragment-btn-ghost),.qj-crumb-action,
+.qj-crumb-action:hover,.qj-settings-message { background:var(--qj-primary); color:var(--qj-on-primary); box-shadow:none }
+.qj-btn-primary:hover,.qj-fragment-btn:hover,.qj-crumb-action:hover { filter:brightness(1.08) }
+.qj-module[data-custom-ink] {
+  --qj-text:var(--qj-m-text);
+  --qj-text-secondary:color-mix(in srgb,var(--qj-m-text) 78%,transparent);
+  --qj-hot:var(--qj-m-text);
+}
+.qj-module[data-solid] > .qj-module-content > :is(.qj-sidebar,.qj-tabs-root,.qj-daily,.qj-search-results),
+.qj-module:is([data-solid],[data-has-image]) > .qj-module-content > .qj-tabs-root > .qj-tabs-strip {background:transparent}
+.qj-main,.qj-main.qj-main-writing,.qj-tabs-root,.qj-fragment,.qj-settings,.qj-daily { background:var(--qj-sheet) }
+.qj-main-sidebar { border-right:var(--qj-edge); container-type:inline-size }
+.qj-sidebar { background:var(--qj-side); box-shadow:none; border:0; color:var(--qj-text) }
+.qj-sidebar-header { padding:0 17px 0 19px; min-height:calc(53px + 1.6 * var(--qj-gap)); flex:none }
+.qj-logo { color:var(--qj-text); font:600 clamp(20px,1.52rem,26px) var(--qj-title-font); letter-spacing:.1em }
+.qj-logo-leaf { width:29px; height:29px; color:var(--qj-hot) }
+.qj-sidebar-icon-btn,.qj-tab-tool {
+  display:inline-flex; align-items:center; justify-content:center; flex:none; width:32px; height:32px;
+  background:transparent; border:none; color:var(--qj-hot); border-radius:var(--qj-r-sm);
+  transform:none; box-shadow:none; padding:0;
+}
+.qj-tab-tool:hover,.qj-sidebar-icon-btn:hover { background:var(--qj-hover) }
+.qj-sidebar-search { padding:0 14px 12px }
+.qj-sidebar-search-input { height:var(--qj-control); font-size:var(--qj-caption);
+  background:color-mix(in srgb,var(--qj-sheet) 85%,transparent); border-color:transparent; padding-left:32px }
+[data-edge=none] .qj-sidebar-search-input { background:var(--qj-hover) }
+.qj-sidebar-search-input:focus { border-color:var(--qj-hot) }
+.qj-sidebar-search-icon,.qj-sidebar-search-clear { top:calc(50% - 6px); color:var(--qj-text-secondary) }
+.qj-sidebar-search-icon svg { width:15px; height:15px }
+.qj-sidebar-search-input::placeholder { color:var(--qj-text-secondary) }
+.qj-fragment-entry { flex-direction:row; gap:6px; padding:0 14px; flex:none }
+.qj-fragment-btn { min-width:0; flex:1; gap:5px; padding:0 3px; justify-content:center;
+  height:var(--qj-control); font-size:clamp(12px,.95rem,17px); letter-spacing:0; white-space:nowrap }
+.qj-fragment-btn.qj-fragment-btn-ghost { color:var(--qj-text); box-shadow:inset 0 0 0 1px var(--qj-hairline) }
+.qj-fragment-btn.qj-fragment-btn-ghost.is-active { background:var(--qj-wash); color:var(--qj-hot) }
+.qj-nb-section-head { padding:calc(10px + 1.5 * var(--qj-gap)) 17px 4px 21px; font-size:var(--qj-caption);
+  color:var(--qj-text-secondary); letter-spacing:.035em; flex:none }
+.qj-notebook-list { padding:0 12px }
+.qj-notebook-item { font-size:clamp(14px,1.07rem,22px); padding:calc(3px + var(--qj-gap) / 2) 9px;
+  min-height:calc(27px + var(--qj-gap)); color:var(--qj-text); gap:9px }
+.qj-notebook-icon { color:var(--qj-hot); opacity:1; display:flex }
+.qj-notebook-item.is-active { color:var(--qj-text); font-weight:500; background:transparent }
+.qj-notebook-item:hover { background:var(--qj-hover) }
+.qj-notebook-item::before { display:none }
+.qj-nb-caret { order:1 }
+.qj-notebook-count { color:var(--qj-text-secondary); font-size:var(--qj-small); background:none; padding:0 3px }
+.qj-notebook-item:hover .qj-notebook-count { display:none }
+.qj-nb-children { border:0; margin:0 0 5px; padding:0; gap:2px }
+.qj-nb-note { display:flex; align-items:center; gap:9px; padding:3px 8px 3px 28px; min-height:calc(26px + var(--qj-gap));
+  color:var(--qj-text); font-size:clamp(13px,1rem,21px); border-radius:var(--qj-r-sm) }
+.qj-nb-note svg { flex:none; opacity:.72 }
+.qj-nb-note.is-active,.qj-nb-note:hover { background:var(--qj-wash); color:var(--qj-hot) }
+.qj-nb-note.is-active { font-weight:600 }
+.qj-nb-note-add { color:var(--qj-text-secondary); font-size:var(--qj-caption) }
+.qj-sidebar-footer { display:flex; flex:none; align-items:center; justify-content:space-between;
+  opacity:1; padding:10px 15px; pointer-events:auto }
+.qj-sidebar-footer .qj-view-switch,.qj-bubble-settings,.qj-main-bubble .qj-view-switch {
+  height:var(--qj-control); color:var(--qj-text-secondary); font-size:var(--qj-caption); padding:0 7px;
+  display:inline-flex; align-items:center; gap:7px; border:0; background:transparent; box-shadow:none;
+  border-radius:var(--qj-r-sm); backdrop-filter:none; transform:none }
+.qj-sidebar-footer .qj-view-switch { position:static }
+.qj-bubble-settings { position:fixed; left:16px; bottom:16px; z-index:30 }
+.qj-bubble-settings,.qj-main-bubble .qj-view-switch { background:color-mix(in srgb,var(--qj-sheet) 87%,transparent); padding-inline:13px }
+.qj-sidebar-footer button:hover,.qj-bubble-settings:hover,.qj-main-bubble .qj-view-switch:hover {
+  color:var(--qj-hot); background:var(--qj-wash) }
+@container (max-width:238px) { .qj-fragment-btn-icon { display:none } .qj-fragment-btn { font-size:clamp(12px,.93rem,16px) } }
+@container (max-width:185px) { .qj-fragment-entry {flex-direction:column} .qj-fragment-btn {flex:none}
+  .qj-sidebar-header,.qj-sidebar-footer {padding-inline:8px} .qj-logo {font-size:19px} .qj-nb-note { padding-left:13px } }
+
+/* 书写区与工具栏共用行宽，文件名在编辑器文档之外。 */
+.qj-tabs-root { box-shadow:none }
+.qj-tabs-strip { align-items:center; justify-content:space-between; padding:6px 14px; overflow:hidden;
+  background:var(--qj-strip); border-bottom:var(--qj-edge); min-height:calc(42px + var(--qj-gap)) }
+.qj-tab-scroll { display:flex; gap:5px; align-items:center; min-width:0; overflow-x:auto; scrollbar-width:thin }
+.qj-tab { flex:none; max-width:230px; border-radius:var(--qj-r-sm); font-size:clamp(13px,1rem,21px);
+  gap:12px; padding:5px 9px 5px 12px; color:var(--qj-text-secondary); min-height:var(--qj-control) }
+.qj-tab.is-active { background:var(--qj-sheet); color:var(--qj-text); box-shadow:none }
+:is([data-style=minimal],[data-edge=none]) .qj-tab.is-active { background:none; box-shadow:inset 0 -2px var(--qj-hot);
+  color:var(--qj-hot); border-radius:0 }
+.qj-tab-close { font-size:1.05rem }
+.qj-tabs-body { margin:0; border:0; background:var(--qj-sheet) }
+.qj-editor { --writing-width:min(calc(100% - 2 * var(--qj-gutter)),var(--qj-column)); min-height:0; position:relative }
+.qj-tool-row,.qj-editor-scroll > div,.qj-note-heading {
+  width:var(--writing-width); margin-inline:auto; min-width:0 }
+.qj-tool-row { display:flex; justify-content:space-between; align-items:center; flex:none;
+  min-height:calc(42px + var(--qj-gap)); border-bottom:var(--qj-edge); gap:6px; flex-wrap:wrap; container-type:inline-size }
+.qj-editor .qj-tool-row .qj-menubar { padding:5px 0; border:0; gap:4px; flex-wrap:wrap; flex-shrink:1 }
+.qj-menubar .qj-menubar-btn,.qj-fragment .qj-menubar-btn { height:30px; min-width:30px; color:var(--qj-text) }
+.qj-menubar-btn:hover,.qj-menubar-btn.is-active { background:var(--qj-wash); box-shadow:none; color:var(--qj-hot) }
+.qj-menubar-size { border-color:transparent; font-size:var(--qj-caption); border-radius:var(--qj-r-xs);
+  margin:0; padding:0 4px; height:32px; color:inherit; max-width:120px }
+.qj-menubar-size:hover { background:var(--qj-hover) }
+.qj-editor .qj-save-indicator { position:static; font-size:var(--qj-small); opacity:1; color:var(--qj-text-secondary); white-space:nowrap }
+.qj-save-indicator::before { display:none }
+.qj-editor .qj-save-error { color:var(--qj-danger) }
+@container (max-width:350px) { .qj-tool-row .qj-save-indicator:not(.qj-save-error) {display:none} }
+.qj-note-heading { padding-top:calc(12px + var(--qj-gap)); flex:none; overflow-wrap:anywhere }
+.qj-note-heading h1 { margin:0 0 9px; color:var(--qj-text); font:600 clamp(24px,calc(1.86 * var(--qj-body-size)),40px)/1.38 var(--qj-title-font); letter-spacing:.035em }
+.qj-note-heading>div { display:flex; flex-wrap:wrap; gap:12px; align-items:center; font-size:var(--qj-caption); color:var(--qj-text-secondary) }
+.qj-note-heading span { color:var(--qj-hot); font-weight:500 }
+.qj-note-heading time::before { content:""; display:inline-block; width:20px; margin-right:12px; vertical-align:middle; border-top:1px solid currentColor; opacity:.55 }
+.qj-editor-scroll > div { flex:1 0 auto; min-height:auto }
+.qj-editor-content { font:normal calc(var(--qj-body-size) * var(--qj-zoom))/calc(var(--qj-leading) * var(--qj-line-scale,1)) var(--qj-body-font);
+  letter-spacing:.018em; color:var(--qj-text); padding:calc(16px + var(--qj-gap)) 0 82px; box-shadow:none; overflow-wrap:anywhere }
+.qj-editor-content p { margin:0 0 calc(.45em + var(--qj-gap) * .8) }
+.qj-editor-content :is(h1,h2,h3) { font-family:var(--qj-title-font); color:inherit; text-shadow:none; border:0 }
+.qj-editor-content h2::before { display:none }
+.qj-editor-content blockquote { border-left:2px solid var(--qj-hot); color:var(--qj-text-secondary) }
+.qj-editor-content img { border-radius:var(--qj-r-sm); box-shadow:none }
+.qj-crumb,.qj-crumb-action,.qj-bubble-title,.qj-daily-day-main,.qj-search-card {font-size:clamp(13px,1rem,20px)}
+.qj-crumb,.qj-crumb-action { min-height:var(--qj-control); border-radius:var(--qj-r-sm) }
+.qj-daily-day-date,.qj-search-meta,.qj-crumb-sep {font-size:var(--qj-small)}
+.qj-daily-header {border-bottom:var(--qj-edge)}
+.qj-daily-days {background:var(--qj-side);border-right:var(--qj-edge)}
+.qj-daily-day.is-active {box-shadow:none;background:var(--qj-wash);color:var(--qj-hot)}
+
+/* 风格只改变材质和排印，分隔与间距可由用户另行选择。 */
+:is([data-style=paper],[data-style=classic]) .qj-note-heading h1 {font-weight:400;letter-spacing:.065em}
+[data-style=classic] .qj-note-heading h1::after {
+  content:"笺"; display:inline-block; font:normal .47em "STKaiti","KaiTi",serif;
+  margin-left:.9em; vertical-align:middle; border:1px solid var(--qj-hot); color:var(--qj-hot);
+  padding:3px 2px 3px 4px; border-radius:3px; transform:rotate(-4deg) }
+[data-style=classic] .qj-note-heading span { font-family:var(--qj-title-font); letter-spacing:.08em }
+[data-style=minimal] .qj-note-heading h1 { font-size:calc(var(--qj-body-size) * 1.68); letter-spacing:0 }
+[data-style=focus] .qj-note-heading h1 { letter-spacing:.015em }
+[data-style=focus] .qj-menubar:not(:hover,:focus-within) { opacity:.8 }
+[data-style=glass] .qj-main:not(.qj-main-bubble),[data-style=glass] .qj-fragment {
+  background:radial-gradient(ellipse at 0 100%,color-mix(in srgb,var(--qj-primary) 25%,var(--qj-sheet)),transparent 55%),
+    radial-gradient(ellipse at 95% 0,color-mix(in srgb,var(--qj-primary) 13%,var(--qj-sheet)),transparent 60%),var(--qj-sheet) }
+[data-style=glass] :is(.qj-tabs-root,.qj-tabs-body) { background:transparent }
+[data-style=glass] :is(.qj-sidebar,.qj-tabs-strip) { background:color-mix(in srgb,var(--qj-side) 47%,transparent); backdrop-filter:blur(14px) }
+[data-style=glass] .qj-tab.is-active { background:var(--qj-hover); outline:1px solid var(--qj-hairline); outline-offset:-1px }
+[data-style=glass] body.qj-window-image-on .qj-main,
+[data-style=glass] body.qj-window-image-on .qj-tabs-strip { background:transparent }
+
+.qj-main-sidebar,.qj-main-tabs,.qj-writing-surface,.qj-main-daily { background:transparent }
+.qj-main-sidebar[data-solid] .qj-sidebar,.qj-main-tabs[data-solid] .qj-tabs-strip { background:transparent }
+.qj-main-bubble .qj-bubble-title { text-shadow:none }
+.qj-main-bubble .qj-crumb-action { background:var(--qj-primary); color:var(--qj-on-primary) }
+.qj-reveal,.qj-fragment,.qj-settings,.qj-main { animation-duration:.18s; animation-delay:0s }

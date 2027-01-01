@@ -16,16 +16,17 @@ import {
   rewriteImageSrcs,
   serializeMarkdown,
 } from "./extensions/markdown";
+import { IconPencil, IconTrash } from "../common/icons";
 import { MenuBar } from "./MenuBar";
-import { debounce } from "../../lib/debounce";
+import { createAutosave, type RegisterFlush, type SaveStatus } from "../../lib/autosave";
 import { useEditorZoomStore } from "../../stores/useEditorZoom";
-import "./editor.css";
 
-export type SaveStatus = "clean" | "dirty" | "saving" | "saved" | "error";
+export type { SaveStatus } from "../../lib/autosave";
 
 export interface TipTapEditorProps {
   /** markdown 初始内容 */
   initialContent: string;
+  noteHeader?: { title: string; notebook: string; createdAt?: number; manage: (deleting: boolean) => void };
   /** 保存回调：收到序列化后的 markdown 文本 */
   onSave: (md: string) => Promise<void>;
   /** 自动保存防抖延迟（默认 500ms） */
@@ -53,11 +54,12 @@ export interface TipTapEditorProps {
   /** 定位完成（含未找到）后回调——由外层清除跳转请求，避免卡住后续跳转 */
   onRevealApplied?: () => void;
   /** 刷新父组件的 flush 注册（供切标签/关窗前落盘） */
-  registerFlush?: (flush: () => void) => void;
+  registerFlush?: RegisterFlush;
 }
 
 export function TipTapEditor({
   initialContent,
+  noteHeader,
   onSave,
   autosaveDelayMs = 500,
   compact = false,
@@ -108,47 +110,45 @@ export function TipTapEditor({
   const persistImageSrcRef = useRef(persistImageSrc);
   persistImageSrcRef.current = persistImageSrc;
 
-  const setStatusBoth = useCallback((s: SaveStatus) => {
-    setStatus(s);
-    onStatusRef.current?.(s);
-  }, []);
-
-  const doSave = useCallback(async () => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    try {
-      // 注意：serializeMarkdown 必须在 try 内——此前在 try 外，
-      // 序列化抛异常会导致保存静默死亡（无错误条、无日志）
-      const map = persistImageSrcRef.current;
-      const md = serializeMarkdown(editor, map ? (src) => map(src) : undefined);
-      setStatusBoth("saving");
-      await onSaveRef.current(md);
-      setStatusBoth("saved");
-    } catch (e) {
-      console.error("保存失败", e);
-      setStatusBoth("error");
-      onPasteErrorRef.current?.(`保存失败: ${String(e)}`);
+  const [autosave] = useState(() => createAutosave(
+    autosaveDelayMs,
+    async () => {
+      const editor = editorRef.current;
+      if (!editor) throw new Error("编辑器尚未就绪");
+      await onSaveRef.current(serializeMarkdown(editor, persistImageSrcRef.current));
+    },
+    (next, error) => {
+      setStatus(next);
+      onStatusRef.current?.(next);
+      if (next === "error") {
+        onPasteErrorRef.current?.(`保存失败，请重试或复制内容备份。${String(error)}`);
+      }
     }
-  }, [setStatusBoth]);
+  ));
 
-  const doSaveRef = useRef(doSave);
-  doSaveRef.current = doSave;
+  // 粘贴图片会先异步导入附件，插入事务完成后才能确定最终要保存的正文。
+  const imports = useRef(new Set<Promise<void>>());
+  const insertImage = useCallback((file?: File) => {
+    const editor = editorRef.current;
+    const handler = onInsertImageRef.current;
+    if (!editor || !handler || readonly) return Promise.resolve();
+    const task = handler(file).then((src) => {
+      if (!src || editor.isDestroyed) return;
+      const chain = editor.chain();
+      if (!file) chain.focus();
+      chain.setImage({ src }).run();
+    }).catch((error) => {
+      onPasteErrorRef.current?.("图片导入失败。" + String(error));
+    }).finally(() => { imports.current.delete(task); });
+    imports.current.add(task);
+    return task;
+  }, [readonly]);
 
-  const debouncedRef = useRef(
-    debounce(() => {
-      void doSaveRef.current();
-    }, autosaveDelayMs)
-  );
-
-  const flush = useCallback(() => {
-    debouncedRef.current.flush();
-  }, []);
-  const flushRef = useRef(flush);
-  flushRef.current = flush;
-
-  useEffect(() => {
-    registerFlush?.(flush);
-  }, [registerFlush, flush]);
+  const flush = useCallback(async () => {
+    while (imports.current.size) await Promise.all(imports.current);
+    return autosave.flush();
+  }, [autosave]);
+  useEffect(() => registerFlush?.(flush), [registerFlush, flush]);
 
   const editor = useEditor({
     extensions: [
@@ -168,31 +168,14 @@ export function TipTapEditor({
       },
       editable: () => !readonly,
       // 粘贴图片 → 导入附件 → 插入 image 节点
-      handlePaste: (view, event) => {
+      handlePaste: (_view, event) => {
         const items = event.clipboardData?.items;
         if (!items) return false;
         for (const item of items) {
           if (item.type.startsWith("image/")) {
             const file = item.getAsFile();
             if (!file) continue;
-            const handler = onInsertImageRef.current;
-            if (!handler) return true; // 未接图片导入（如碎片窗口）→ 吞掉粘贴，不抛异常
-            void handler(file)
-              .then((src) => {
-                if (src) {
-                  try {
-                    const node = view.state.schema.nodes.image.create({ src });
-                    view.dispatch(view.state.tr.replaceSelectionWith(node));
-                  } catch (e) {
-                    console.error("图片节点插入失败", e);
-                    onPasteErrorRef.current?.(`图片插入失败: ${String(e)}`);
-                  }
-                }
-              })
-              .catch((e) => {
-                console.error("图片导入失败", e);
-                onPasteErrorRef.current?.(`图片导入失败: ${String(e)}`);
-              });
+            void insertImage(file);
             return true;
           }
         }
@@ -201,8 +184,7 @@ export function TipTapEditor({
     },
     onUpdate: () => {
       if (suppressUpdate.current) return;
-      setStatusBoth("dirty");
-      debouncedRef.current();
+      if (!readonly) autosave.changed();
     },
   });
 
@@ -253,6 +235,7 @@ export function TipTapEditor({
         }
       }
     }
+    if (idx < 0 && scrollRef.current) scrollRef.current.scrollTop = 0;
     // 延迟清除：React StrictMode 双重挂载下，第一个（将被销毁的）编辑器实例
     // 也会执行定位并清除请求，导致真正显示的第二个实例拿不到 reveal。
     // 延迟 400ms 清除，两个实例都能应用定位，最终存活者可见。
@@ -337,54 +320,34 @@ export function TipTapEditor({
   useEffect(() => {
     const map = resolveImageSrcRef.current;
     if (!editor || !map) return;
-    suppressUpdate.current = true;
     let disposed = false;
-    const release = () => {
-      if (!disposed) suppressUpdate.current = false;
-    };
-
     const srcs: string[] = [];
     editor.state.doc.descendants((node) => {
       if (node.type.name === "image" && typeof node.attrs.src === "string") {
         srcs.push(node.attrs.src);
       }
     });
-    if (srcs.length === 0) {
-      release();
-      return;
-    }
+    if (srcs.length === 0) return;
 
     void Promise.all(srcs.map(async (src) => [src, await map(src)] as const))
       .then((pairs) => {
         if (disposed) return;
         const lookup = new Map(pairs);
-        rewriteImageSrcs(editor, (src) => lookup.get(src) ?? src);
-        release();
+        // 只忽略重写图片的同步事务。读取附件期间用户仍可输入。
+        suppressUpdate.current = true;
+        try {
+          rewriteImageSrcs(editor, (src) => lookup.get(src) ?? src);
+        } finally {
+          suppressUpdate.current = false;
+        }
       })
       .catch((e) => {
-        console.error("图片 src 映射失败", e);
-        onPasteErrorRef.current?.(`图片加载失败: ${String(e)}`);
-        release();
+        if (!disposed) onPasteErrorRef.current?.(`图片加载失败: ${String(e)}`);
       });
-    return () => {
-      disposed = true;
-      suppressUpdate.current = false;
-    };
+    return () => { disposed = true; };
   }, [editor]);
 
-  // 卸载时 flush（关标签/关窗口最后的保障）
-  useEffect(() => {
-    return () => {
-      debouncedRef.current.flush();
-    };
-  }, []);
-
-  const insertImage = useCallback(async () => {
-    const src = await onInsertImageRef.current?.();
-    if (src && editorRef.current) {
-      editorRef.current.chain().focus().setImage({ src }).run();
-    }
-  }, []);
+  useEffect(() => () => { void autosave.flush(); }, [autosave]);
 
   if (!editor) return null;
 
@@ -392,7 +355,12 @@ export function TipTapEditor({
   return (
     <div className="qj-editor" style={{ "--qj-zoom": String(zoom) } as CSSProperties}>
       {!readonly && (
-        <MenuBar editor={editor} compact={compact} onInsertImage={onInsertImage ? insertImage : undefined} />
+        <div className="qj-tool-row">
+          <MenuBar editor={editor} compact={compact} onInsertImage={onInsertImage ? () => insertImage() : undefined} />
+          {!compact && <span role="status" className={"qj-save-indicator qj-save-" + status}>
+          {status === "saved" ? "✓ 已保存" : status === "saving" ? "保存中…" : status === "error" ? "保存失败" : ""}
+          </span>}
+        </div>
       )}
       {/* 缩放用 CSS 变量驱动字号/行高/内边距，而不是 zoom：
           zoom 会改变元素坐标系，WebView2/Chromium 计算 IME 候选窗位置时拿不到缩放后的
@@ -400,13 +368,23 @@ export function TipTapEditor({
           用变量缩放（transform 也能改坐标系，同样不能用）可保持 DOM 坐标与屏幕一致。
           --qj-zoom 在 .qj-editor 根节点注入，这里直接继承。 */}
       <div className="qj-editor-scroll" ref={scrollRef}>
+        {noteHeader && (
+          <header className="qj-note-heading">
+            <h1 onDoubleClick={() => noteHeader.manage(false)}>{noteHeader.title}</h1>
+            <nav aria-label="笔记操作">
+              <button type="button" title="重命名笔记 (F2)" aria-label="重命名笔记" onClick={() => noteHeader.manage(false)}><IconPencil size={17}/></button>
+              <button type="button" title="删除笔记" aria-label="删除笔记" onClick={() => noteHeader.manage(true)}><IconTrash size={17}/></button>
+            </nav>
+            <div><span>{noteHeader.notebook}</span>
+              {!!noteHeader.createdAt && <time>{new Date(noteHeader.createdAt).toLocaleDateString("zh-CN",
+                { year: "numeric", month: "long", day: "numeric", weekday: "short" })}</time>}
+            </div>
+          </header>
+        )}
         <EditorContent editor={editor} />
       </div>
       <div className={`qj-zoom-badge${zoomBadge ? " is-visible" : ""}`}>
         {Math.round(zoom * 100)}%
-      </div>
-      <div className={`qj-save-indicator qj-save-${status}`} title="保存状态">
-        {status === "saved" ? "已保存" : status === "saving" ? "保存中…" : status === "error" ? "保存失败" : ""}
       </div>
     </div>
   );

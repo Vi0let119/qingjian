@@ -1,5 +1,4 @@
 // 纯色选择器：预设色板 + 原生取色器（零依赖、轻量）。
-import "./color-picker.css";
 
 const SWATCHES = [
   "#ffffff", "#fffdf8", "#f5f3ed", "#f0ebe0", "#e8e6dc",

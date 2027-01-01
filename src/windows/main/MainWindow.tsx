@@ -1,6 +1,8 @@
-// 主窗口：三栏布局（导航栏 / 笔记列表 / 标签页编辑器）+ 错误提示条。
+// 主窗口：气泡、列表和书写视图共享同一组编辑器。
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useWindowSave } from "../../lib/useWindowSave";
+import { useBubbleLayer } from "../../stores/useBubbleLayer";
+import { NoteActions, manageNote } from "./NoteActions";
 import { Sidebar } from "./Sidebar";
 import { NoteTabs } from "./NoteTabs";
 import { SearchResults } from "./SearchResults";
@@ -8,12 +10,12 @@ import { DailyBrowser } from "./DailyBrowser";
 import { useNoteStore } from "../../stores/useNoteStore";
 import { useFragmentStore } from "../../stores/useFragmentStore";
 import { useWsMode } from "../../stores/useWsMode";
+import type { BubbleOrigin } from "../../components/bubble/BubbleCanvas";
 import { BubbleWorkspace } from "../../components/bubble/BubbleWorkspace";
 import { ModuleSurface } from "../../components/theme/ModuleSurface";
 import { Onboarding } from "./Onboarding";
 import { openSettingsWindow } from "./openSettings";
 import { IconGear } from "../../components/common/icons";
-import "./main.css";
 
 /**
  * 分栏拖拽：起始状态 → mousemove 增量更新 → mouseup 收尾。
@@ -84,12 +86,21 @@ export function MainWindow() {
   /** 气泡视图下点开笔记 → 切到书写视图（同一窗口内切换，不是新窗口） */
   const [writing, setWriting] = useState(false);
 
+  // 编辑器立即打开。短暂保留原画布，让触点涟漪在纸面展开时继续绘制。
+  const [origin, setOrigin] = useState<BubbleOrigin>();
+  useEffect(() => {
+    if (!origin) return;
+    if (!writing) { setOrigin(undefined); return; }
+    const timer = window.setTimeout(() => setOrigin(undefined), 540);
+    return () => window.clearTimeout(timer);
+  }, [writing, origin]);
+
   // 分栏宽度（用户可拖拽，localStorage 记忆）
   // 坑：localStorage 无记录时 getItem 返回 null，Number(null) === 0——
   // 若允许 0 会被误认为"收起"，导致全新用户笔记列表默认塌陷
   const [sidebarW, setSidebarW] = useState(() => {
     const raw = localStorage.getItem("qj-sidebar-w");
-    if (raw === null) return 224;
+    if (raw === null) return 256;
     const v = Number(raw);
     return Number.isFinite(v) && v > 0 ? v : 224;
   });
@@ -109,24 +120,42 @@ export function MainWindow() {
   //         Ctrl+Shift+N 新建碎片（兼容）/ Ctrl+S 立即落盘
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open],.qj-confirm-overlay")) return;
       const mod = e.ctrlKey || e.metaKey;
+      if (e.key === "F2" || (mod && e.key.toLowerCase() === "w")) {
+        const state = useNoteStore.getState();
+        const tab = state.openTabs.find(t => t.id === state.activeTabId);
+        const fragments = useFragmentStore.getState();
+        if (!tab || fragments.dailyBrowserOpen || fragments.searchQuery.trim() ||
+            (wsMode === "bubble" && !writing) || e.target instanceof HTMLInputElement) return;
+        e.preventDefault();
+        if (e.key === "F2") manageNote(tab);
+        else if (!e.repeat) void state.closeTab(tab.id);
+        return;
+      }
       if (!mod) return;
       const k = e.key.toLowerCase();
       if (k === "n") {
         e.preventDefault();
         if (e.shiftKey) void useFragmentStore.getState().newFragment();
-        else void useNoteStore.getState().createNote();
+        else {
+          const layer = useBubbleLayer.getState().layer;
+          const notes = useNoteStore.getState();
+          const create = wsMode === "bubble" && !writing && layer.kind === "notes"
+            ? notes.createNoteIn(layer.notebook) : notes.createNote();
+          void create.then(() => {
+            if (useNoteStore.getState().error) return;
+            useFragmentStore.getState().showNotes();
+            if (wsMode === "bubble") setWriting(true);
+          });
+        }
       } else if (k === "f") {
         e.preventDefault();
         void useFragmentStore.getState().newFragment();
-      } else if (k === "s") {
-        e.preventDefault();
-        // flush 全部打开标签的挂起保存
-        for (const flush of useNoteStore.getState().flushRegistry.values()) flush();
       }
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && writing) {
+      if (e.key === "Escape" && writing && !e.isComposing && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         setWriting(false);
       }
@@ -137,30 +166,10 @@ export function MainWindow() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keydown", onEsc);
     };
-  }, [writing]);
+  }, [writing, wsMode]);
 
-  // 关窗前强制落盘所有打开标签。
-  // 坑：不能用 preventDefault()+destroy() 组合——Tauri 2 中该组合会卡住关闭流程
-  // （close 请求被挂起、destroy 被抑制，窗口永远关不掉）。
-  // 正确做法：不 preventDefault，Tauri 会等待这个异步回调完成后再正常关窗。
-  useEffect(() => {
-    const win = getCurrentWindow();
-    let unlisten: (() => void) | null = null;
-    void win
-      .onCloseRequested(async () => {
-        for (const flush of useNoteStore.getState().flushRegistry.values()) {
-          try {
-            flush();
-          } catch (e) {
-            console.error("关窗落盘失败", e);
-          }
-        }
-      })
-      .then((un) => {
-        unlisten = un;
-      });
-    return () => unlisten?.();
-  }, []);
+  const flushAll = useNoteStore((s) => s.flushAll);
+  useWindowSave(flushAll);
 
   const errorMsg = error ?? fragError;
   const clearError = () => {
@@ -176,51 +185,73 @@ export function MainWindow() {
   const effectiveSidebarW = hasExpanded ? Math.max(sidebarW, EXPANDED_SIDEBAR_W) : sidebarW;
   const gridColumns = `${effectiveSidebarW}px 1fr`;
 
-  // ---------- 气泡视图（主视图）----------
-  // 整个窗口是一块可漫游的画布，三栏边框布局在这里不存在。
-  // 点开笔记 → writing 为 true → 同一窗口内换成书写视图（不新开窗口）。
-  if (wsMode === "bubble" && !dailyBrowserOpen && !writing) {
-    return (
-      <div className="qj-main qj-main-bubble">
-        <BubbleWorkspace
-          onOpenNote={() => {
-            setWriting(true);
-          }}
-        />
+  const hasTabs = useNoteStore(s => !!s.openTabs.length);
+  useEffect(() => { if (!hasTabs) setWriting(false); }, [hasTabs]);
+  const bubble = wsMode === "bubble" && !dailyBrowserOpen && !writing;
+  const fullPage = writing && !dailyBrowserOpen;
+  const list = !bubble && !fullPage;
+  const searching = list && !dailyBrowserOpen && !!searchQuery.trim();
+  const hidden = bubble || dailyBrowserOpen || searching;
+
+  // 切换视图只隐藏编辑器。失败时仍保留正文和撤销栈，返回时无需重新读盘。
+  useEffect(() => {
+    if (hidden) void flushAll();
+  }, [hidden, flushAll]);
+
+  return (
+    <div
+      className={bubble ? "qj-main qj-main-bubble" : fullPage ? "qj-main qj-main-writing" : "qj-main"}
+      style={list ? { gridTemplateColumns: gridColumns } : undefined}
+    >
+      {bubble && <button type="button" className="qj-bubble-settings" title="外观设置"
+        onClick={() => void openSettingsWindow()}><IconGear size={17}/> 设置</button>}
+      {(bubble || (fullPage && origin)) && <BubbleWorkspace revealing={!bubble}
+        onOpenNote={from => { setOrigin(from); setWriting(true); }} />}
+      {bubble && (
         <button
           type="button"
           className="qj-view-switch"
           title="切换到列表视图"
-          onClick={() => setWsMode("list")}
+          onClick={() => {
+            useFragmentStore.getState().showNotes();
+            setWsMode("list");
+          }}
         >
-          列表
+          列表视图
         </button>
-        {errorMsg && (
-          <div className="qj-error-bar" onClick={clearError}>
-            {errorMsg}（点击关闭）
-          </div>
-        )}
-        {!onboardingDone && (
-          <Onboarding
-            onDone={() => {
-              localStorage.setItem("qj-onboarding-done", "1");
-              setOnboardingDone(true);
-            }}
+      )}
+      {list && (
+        <>
+          <ModuleSurface module="sidebar" className="qj-main-sidebar qj-reveal qj-reveal-1">
+            <Sidebar />
+          </ModuleSurface>
+          <Divider
+            left={effectiveSidebarW}
+            onMouseDown={(e) => startDrag(e, effectiveSidebarW, 160, 420, setSidebarW)}
           />
-        )}
-      </div>
-    );
-  }
-
-  // ---------- 书写视图（气泡点开后）：编辑器独占全窗 ----------
-  // 侧栏与笔记列表都不存在，只留一条悬浮工具条：返回气泡 / 新建 / 设置。
-  if (writing && !dailyBrowserOpen) {
-    return (
-      <div className="qj-main qj-main-writing">
-        <ModuleSurface module="tabs" className="qj-writing-surface">
-          <NoteTabs />
+        </>
+      )}
+      <ModuleSurface
+        module="tabs"
+        className={fullPage ? "qj-writing-surface" : "qj-main-tabs qj-reveal qj-reveal-3"}
+        style={hidden ? { display: "none" } : fullPage && origin ? {
+          "--open-cover": origin.cover+"px",
+          "--open-x": origin.x+"px", "--open-y": origin.y+"px", "--open-r": origin.radius+"px",
+        } as React.CSSProperties : undefined}
+      >
+        <NoteTabs />
+      </ModuleSurface>
+      {dailyBrowserOpen && (
+        <ModuleSurface module="tabs" className="qj-main-daily qj-reveal qj-reveal-2">
+          <DailyBrowser />
         </ModuleSurface>
-
+      )}
+      {searching && (
+        <ModuleSurface module="tabs" className="qj-main-tabs qj-reveal qj-reveal-3">
+          <SearchResults />
+        </ModuleSurface>
+      )}
+      {fullPage && (
         <div className="qj-writing-dock">
           <button
             type="button"
@@ -248,50 +279,8 @@ export function MainWindow() {
             <IconGear size={14} />
           </button>
         </div>
-
-        {errorMsg && (
-          <div className="qj-error-bar" onClick={clearError}>
-            {errorMsg}（点击关闭）
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="qj-main" style={{ gridTemplateColumns: gridColumns }}>
-      {!writing && (
-        <button
-          type="button"
-          className="qj-view-switch"
-          title="切换到气泡视图"
-          onClick={() => setWsMode("bubble")}
-        >
-          气泡
-        </button>
       )}
-      <ModuleSurface module="sidebar" className="qj-main-sidebar qj-reveal qj-reveal-1">
-        <Sidebar />
-      </ModuleSurface>
-      {/* 分隔条悬浮在面板边界上（不占列宽，面板无缝相接，拖动功能保留） */}
-      <Divider
-        left={sidebarW}
-        onMouseDown={(e) => startDrag(e, sidebarW, 160, 420, setSidebarW)}
-      />
-      {/* 中间那栏笔记列表已取消：笔记作为子项挂在侧栏的笔记本下面 */}
-      {dailyBrowserOpen ? (
-        <ModuleSurface module="tabs" className="qj-main-daily qj-reveal qj-reveal-2">
-          <DailyBrowser />
-        </ModuleSurface>
-      ) : searchQuery.trim() ? (
-        <ModuleSurface module="tabs" className="qj-main-tabs qj-reveal qj-reveal-3">
-          <SearchResults />
-        </ModuleSurface>
-      ) : (
-        <ModuleSurface module="tabs" className="qj-main-tabs qj-reveal qj-reveal-3">
-          <NoteTabs />
-        </ModuleSurface>
-      )}
+      <NoteActions />
       {errorMsg && (
         <div className="qj-error-bar" onClick={clearError}>
           {errorMsg}（点击关闭）

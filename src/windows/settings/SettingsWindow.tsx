@@ -1,7 +1,7 @@
 // 设置窗口：主题定制（预设 / 窗口效果 / 每模块背景图·雾化·纯色·文字色 + 对比度读数）。
 // 所有改动写入 zustand 预览态（本窗口实时生效），点"应用"才持久化并广播全窗口。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WAVE_RANGES, normalizeWaveSettings, type WaveSettings } from "../../lib/waveSettings";
+import { WAVE_RANGES, type WaveSettings } from "../../lib/waveSettings";
 import {
   LINE_SPACING_DEFAULT,
   LINE_SPACING_MAX,
@@ -11,16 +11,18 @@ import {
   normalizeLineSpacing,
 } from "../../lib/lineSpacing";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, type AppSettings, type ModuleConfig, type ThemeConfig } from "../../lib/api";
+import { useAppSettings } from "../../stores/useAppSettings";
+import { useWindowSave } from "../../lib/useWindowSave";
+import { api, type ModuleConfig, type ThemeConfig } from "../../lib/api";
 import { filePathToResizedDataUri } from "../../lib/dataUri";
 import { useThemeStore } from "../../stores/useThemeStore";
 import { ColorPicker } from "../../components/theme/ColorPicker";
 import { ModuleSurface } from "../../components/theme/ModuleSurface";
 import { contrastRatio } from "../../lib/contrast";
 import { confirmAction } from "../../lib/confirm";
-import { IconTrash } from "../../components/common/icons";
+import { choosePreset, resolveAppearance } from "../../lib/appearance";
+import { AppearancePanel, PaletteGallery } from "./AppearancePanel";
 import { useWheelScroll } from "../../lib/useWheelScroll";
-import "./settings.css";
 
 const MODULES = [
   { id: "sidebar", label: "导航栏" },
@@ -68,143 +70,27 @@ export default function SettingsWindow() {
   const applyPreview = useThemeStore((s) => s.applyPreview);
   const resetTheme = useThemeStore((s) => s.resetTheme);
 
+  const [page, setPage] = useState("外观");
   const [activeModule, setActiveModule] = useState<string>("sidebar");
   const [message, setMessage] = useState<string | null>(null);
   const [presets, setPresets] = useState<{ id: string; cfg: ThemeConfig; builtin: boolean }[]>([]);
   const [savingScheme, setSavingScheme] = useState(false);
   const [schemeName, setSchemeName] = useState("");
-  // 通用设置：启动时显示的界面（非主题预览体系，改动即持久化，下次启动生效）
-  const [startupWindow, setStartupWindow] = useState<AppSettings["startupWindow"]>(null);
-  // 通用设置：界面字体缩放（null = 尚未加载）
-  const [fontScale, setFontScale] = useState<number | null>(null);
-  const fontScaleRef = useRef(1);
-  const fontScaleTimer = useRef<number | null>(null);
-  // 气泡背景波纹参数
-  const [wave, setWave] = useState<WaveSettings | null>(null);
-  // 书写行间距（null = 尚未加载）
-  const [lineSpacing, setLineSpacing] = useState<number | null>(null);
-  const lineSpacingRef = useRef(LINE_SPACING_DEFAULT);
-  const lineSpacingTimer = useRef<number | null>(null);
-  const waveRef = useRef<WaveSettings | null>(null);
-  const waveTimer = useRef<number | null>(null);
-
-  useEffect(() => {
-    void api
-      .settingsGet()
-      .then((s) => {
-        setStartupWindow(s.startupWindow ?? "fragment");
-        const scale = s.uiFontScale ?? 1;
-        fontScaleRef.current = scale;
-        setFontScale(scale);
-        const w = normalizeWaveSettings(s.bubbleWave);
-        waveRef.current = w;
-        setWave(w);
-        const ls = normalizeLineSpacing(s.lineSpacing);
-        lineSpacingRef.current = ls;
-        setLineSpacing(ls);
-      })
-      .catch(console.error);
-  }, []);
+  // 通用设置实时预览、统一写盘。主题草稿仍然只在点击应用时生效。
+  const { settings, wave: currentWave, change, flush, error } = useAppSettings();
+  useWindowSave(flush);
+  const startupWindow = settings ? settings.startupWindow ?? "fragment" : null;
+  const fontScale = settings ? settings.uiFontScale ?? 1 : null;
+  const lineSpacing = settings ? normalizeLineSpacing(settings.lineSpacing) : null;
+  const wave = settings ? currentWave : null;
 
   const handleStartupWindow = async (value: "main" | "fragment") => {
-    const prev = startupWindow;
-    setStartupWindow(value);
-    try {
-      await api.settingsSet({ startupWindow: value });
-      setMessage("已保存，下次启动时生效");
-    } catch (e) {
-      setStartupWindow(prev);
-      setMessage(`保存设置失败: ${String(e)}`);
-    }
+    change({ startupWindow: value });
+    if (await flush()) setMessage("已保存，下次启动时生效");
   };
-
-  const persistFontScale = useCallback((value: number) => {
-    void api
-      .settingsSet({ uiFontScale: value })
-      .catch((e) => setMessage(`保存字体大小失败: ${String(e)}`));
-  }, []);
-
-  // 拖动滑杆即时改本地显示，防抖落盘——settings_set 每次都写文件 + 全窗口广播，拖动过程太频繁会卡
-  const handleFontScale = (value: number) => {
-    fontScaleRef.current = value;
-    setFontScale(value);
-    if (fontScaleTimer.current !== null) window.clearTimeout(fontScaleTimer.current);
-    fontScaleTimer.current = window.setTimeout(() => {
-      fontScaleTimer.current = null;
-      persistFontScale(value);
-    }, 350);
-  };
-
-  // 卸载时补存未落盘的滑杆改动（拖完马上关窗口的场景）
-  useEffect(
-    () => () => {
-      if (fontScaleTimer.current !== null) {
-        window.clearTimeout(fontScaleTimer.current);
-        persistFontScale(fontScaleRef.current);
-      }
-    },
-    [persistFontScale]
-  );
-
-  const persistLineSpacing = useCallback((value: number) => {
-    void api
-      .settingsSet({ lineSpacing: value })
-      .catch((e) => setMessage(`保存行间距失败: ${String(e)}`));
-  }, []);
-
-  /** 行间距：本地即时生效，防抖落盘 */
-  const handleLineSpacing = (value: number) => {
-    const next = normalizeLineSpacing(value);
-    lineSpacingRef.current = next;
-    setLineSpacing(next);
-    // 即时预览：不等落盘，先本地写变量，拖动过程立即看到效果
-    document.documentElement.style.setProperty("--qj-line-scale", String(next));
-    if (lineSpacingTimer.current !== null) window.clearTimeout(lineSpacingTimer.current);
-    lineSpacingTimer.current = window.setTimeout(() => {
-      lineSpacingTimer.current = null;
-      persistLineSpacing(next);
-    }, 350);
-  };
-
-  // 卸载时补存未落盘的行间距改动
-  useEffect(
-    () => () => {
-      if (lineSpacingTimer.current !== null) {
-        window.clearTimeout(lineSpacingTimer.current);
-        persistLineSpacing(lineSpacingRef.current);
-      }
-    },
-    [persistLineSpacing]
-  );
-
-  const persistWave = useCallback((value: WaveSettings) => {
-    void api
-      .settingsSet({ bubbleWave: value })
-      .catch((e) => setMessage(`保存波纹设置失败: ${String(e)}`));
-  }, []);
-
-  /** 改波纹参数：本地立即生效，防抖落盘（settings_set 每次都写盘 + 广播） */
-  const handleWave = (patch: Partial<WaveSettings>) => {
-    const next = { ...(waveRef.current ?? normalizeWaveSettings(null)), ...patch };
-    waveRef.current = next;
-    setWave(next);
-    if (waveTimer.current !== null) window.clearTimeout(waveTimer.current);
-    waveTimer.current = window.setTimeout(() => {
-      waveTimer.current = null;
-      persistWave(next);
-    }, 350);
-  };
-
-  // 波纹的滑杆同样要补存
-  useEffect(
-    () => () => {
-      if (waveTimer.current !== null) {
-        window.clearTimeout(waveTimer.current);
-        if (waveRef.current) persistWave(waveRef.current);
-      }
-    },
-    [persistWave]
-  );
+  const handleFontScale = (uiFontScale: number) => change({ uiFontScale });
+  const handleLineSpacing = (value: number) => change({ lineSpacing: normalizeLineSpacing(value) });
+  const handleWave = (patch: Partial<WaveSettings>) => change({ bubbleWave: patch });
 
   // 加载预设列表（每个预设取完整配置用于色块展示）
   const refreshPresets = useCallback(async () => {
@@ -212,7 +98,9 @@ export default function SettingsWindow() {
     const loaded = await Promise.all(
       list.map(async (p) => ({ id: p.id, cfg: await api.themeLoadPreset(p.id), builtin: p.builtin }))
     );
-    setPresets(loaded);
+    const order = Object.keys(PRESET_LABELS);
+    setPresets(loaded.sort((a,b) => (b.builtin ? 1 : 0) - (a.builtin ? 1 : 0) ||
+      order.indexOf(a.id) - order.indexOf(b.id) || a.id.localeCompare(b.id)));
   }, []);
 
   useEffect(() => {
@@ -236,6 +124,15 @@ export default function SettingsWindow() {
   const rightColRef = useRef<HTMLDivElement>(null);
 
   const cfg = preview ?? config;
+  useEffect(() => {
+    leftColRef.current?.scrollTo(0,0);
+    rightColRef.current?.scrollTo(0,0);
+  }, [page]);
+  useEffect(() => {
+    if (!message || message.includes("失败")) return;
+    const timer = setTimeout(() => setMessage(null), 2500);
+    return () => clearTimeout(timer);
+  }, [message]);
   // deps 传 cfg：列容器在 cfg 加载后才渲染，effect 需在出现后重新挂监听
   useWheelScroll(leftColRef, [cfg]);
   useWheelScroll(rightColRef, [cfg]);
@@ -314,7 +211,10 @@ export default function SettingsWindow() {
     const cfgToSave = preview ?? config;
     if (!cfgToSave) return;
     try {
-      await api.themeSave(name, cfgToSave);
+      // 用户方案的名称与来源色板不同，保存实际风格以便重载时还原。
+      const a = resolveAppearance(cfgToSave);
+      await api.themeSave(name, { ...cfgToSave, appearance: { ...cfgToSave.appearance, style: a.style,
+        edge: a.edge, density: a.density } });
       setMessage(`已保存主题方案「${name}」（覆盖已存在的同名方案）`);
       await refreshPresets();
     } catch (e) {
@@ -323,12 +223,17 @@ export default function SettingsWindow() {
   };
 
   const m = cfg.modules[activeModule] ?? {};
+  const favorites = settings?.favoriteThemes ?? [];
+  const removeFavorite = (id: string) => change({ favoriteThemes: favorites.filter(v => v !== id) });
 
   return (
     <ModuleSurface module="settings" className="qj-settings">
       <header className="qj-settings-header">
-        <span className="qj-settings-title">设置</span>
-        <span className="qj-settings-hint">预览在本窗口生效 · 应用后全局生效</span>
+        <nav className="qj-settings-nav">
+          {["外观","背景与模块","通用"].map(name => <button key={name} aria-pressed={page === name}
+            onClick={() => setPage(name)}>{name}</button>)}
+        </nav>
+        <span className="qj-settings-hint">{page === "通用" ? "更改自动保存" : "在此预览，应用后所有窗口生效"}</span>
         <div className="qj-settings-actions">
           <button type="button" className="qj-btn" onClick={() => void handleReset()}>
             恢复默认
@@ -339,58 +244,32 @@ export default function SettingsWindow() {
         </div>
       </header>
 
-      {message && (
+      {error && <div className="qj-settings-message" role="alert">{error}</div>}
+      {!error && message && (
         <div className="qj-settings-message" onClick={() => setMessage(null)}>
           {message}（点击关闭）
         </div>
       )}
 
-      <div className="qj-settings-body">
+      <div className="qj-settings-body" data-page={page}>
         {/* 左列：预设 + 窗口效果 */}
         <div className="qj-settings-col" ref={leftColRef}>
-          <section className="qj-settings-section">
-            <h3>预设主题</h3>
-            <div className="qj-preset-grid">
-              {presets.map(({ id, cfg, builtin }) => (
-                <div
-                  key={id}
-                  className={`qj-preset-card${cfg.name === (preview ?? config)?.name ? " is-active" : ""}`}
-                  onClick={() => {
-                    updatePreview(() => structuredClone(cfg));
-                    // 预设内容区带图时，预览面板自动切到内容区，让图片立即可见
-                    if (cfg.modules.editor?.backgroundImage) {
-                      setActiveModule("editor");
-                    }
-                    setMessage(`已载入预设：${PRESET_LABELS[id] ?? id}`);
-                  }}
-                >
-                  <span className="qj-preset-name">{PRESET_LABELS[id] ?? id}</span>
-                  <span className="qj-preset-colors">
-                    <i style={{ background: cfg.tokens.color.bg }} />
-                    <i style={{ background: cfg.tokens.color.primary }} />
-                    <i style={{ background: cfg.tokens.color.accent }} />
-                  </span>
-                  {!builtin && (
-                    <button
-                      type="button"
-                      className="qj-preset-del"
-                      title="删除此方案"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        confirmAction(`删除主题方案「${PRESET_LABELS[id] ?? id}」？`, () => {
-                          void api.themeDelete(id).then(() => {
-                            void refreshPresets();
-                            setMessage("已删除");
-                          });
-                        });
-                      }}
-                    >
-                      <IconTrash size={12} />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+          <section hidden={page !== "外观"} className="qj-settings-section">
+            <h3>配色主题 <small>{presets.length}</small></h3>
+            <PaletteGallery presets={presets} labels={PRESET_LABELS} current={cfg.name}
+              favorites={favorites} onFavorite={id => {
+                if (!settings) return;
+                if (favorites.includes(id)) removeFavorite(id);
+                else change({ favoriteThemes: [...favorites, id] });
+              }}
+              onChoose={p => updatePreview(c => choosePreset(c, p.cfg, p.builtin))}
+              onDelete={id => confirmAction(`删除主题方案「${id}」？`, () => {
+                void api.themeDelete(id).then(async () => {
+                  if (favorites.includes(id)) removeFavorite(id);
+                  await refreshPresets();
+                  setMessage("已删除");
+                }).catch(e => setMessage("删除失败。" + String(e)));
+              })} />
 
             {/* 保存当前自定义方案 */}
             {savingScheme ? (
@@ -429,17 +308,16 @@ export default function SettingsWindow() {
                 className="qj-btn qj-scheme-save-btn"
                 onClick={() => setSavingScheme(true)}
               >
-                保存当前配色方案…
+                另存为自定义方案…
               </button>
             )}
 
             <p className="qj-settings-note">
-              点击预设载入预览，点「应用」全局生效。你可以在右侧任意定制模块颜色/背景图/虚化，
-              再保存为自己的方案——包括背景图片会一并存进方案。
+              切换内置配色会保留自选背景和字体。自定义方案同时保存配色、排版及背景。
             </p>
           </section>
 
-          <section className="qj-settings-section">
+          <section hidden={page !== "背景与模块"} className="qj-settings-section">
             <h3>窗口效果（Windows）</h3>
             <div className="qj-effect-picker">
               {(["none", "acrylic", "mica"] as const).map((effect) => (
@@ -539,7 +417,7 @@ export default function SettingsWindow() {
           </section>
 
           {/* 通用设置：与主题预览体系无关，改动即保存 */}
-          <section className="qj-settings-section">
+          <section hidden={page !== "通用"} className="qj-settings-section">
             <h3>通用设置</h3>
             <div className="qj-control-row">
               <span className="qj-control-label">启动时显示</span>
@@ -569,7 +447,7 @@ export default function SettingsWindow() {
             </p>
 
             <div className="qj-control-row" style={{ marginTop: 14 }}>
-              <span className="qj-control-label">界面字体大小</span>
+              <span className="qj-control-label">界面缩放</span>
               <div className="qj-control-value">
                 <input
                   type="range"
@@ -594,12 +472,12 @@ export default function SettingsWindow() {
               </div>
             </div>
             <p className="qj-settings-note">
-              放大缩小整个界面的文字与图标（85%–150%），所有窗口实时同步。编辑区内还可按住 Ctrl +
+              在主题字号基础上缩放界面（85%–150%），各窗口实时同步。编辑区内还可按住 Ctrl +
               滚轮单独缩放正文视图（不影响实际字号，Ctrl+0 复位）。
             </p>
 
             <div className="qj-control-row" style={{ marginTop: 14 }}>
-              <span className="qj-control-label">书写行间距</span>
+              <span className="qj-control-label">行距倍率</span>
               <div className="qj-control-value">
                 <input
                   type="range"
@@ -629,7 +507,15 @@ export default function SettingsWindow() {
             </p>
           </section>
 
-          <section className="qj-settings-section">
+        </div>
+
+        {/* 右列：模块定制 */}
+        <div className="qj-settings-col qj-settings-modules" ref={rightColRef}>
+          <div hidden={page !== "外观"}>
+            <AppearancePanel cfg={cfg} scale={fontScale ?? 1} lineScale={lineSpacing ?? 1}
+              update={patch => updatePreview(c => ({ ...c, appearance: { ...c.appearance, ...patch } }))} />
+          </div>
+          <section hidden={page !== "通用"} className="qj-settings-section">
             <h3>背景波纹（气泡视图）</h3>
             <p className="qj-settings-note" style={{ marginTop: 0 }}>
               气泡视图背景里的流动竖线。颜色自动跟随当前主题的辉光色，换主题即换色；鼠标划过时邻近线条会被推开再回弹。
@@ -757,11 +643,7 @@ export default function SettingsWindow() {
               </>
             )}
           </section>
-        </div>
-
-        {/* 右列：模块定制 */}
-        <div className="qj-settings-col qj-settings-modules" ref={rightColRef}>
-          <section className="qj-settings-section">
+          <section hidden={page !== "背景与模块"} className="qj-settings-section">
             <h3>模块定制</h3>
             <div className="qj-module-tabs">
               {MODULES.map((mod) => (

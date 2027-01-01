@@ -1,3 +1,4 @@
+import { manageNote } from "./NoteActions";
 // 单个标签页的编辑器容器：挂载时读取笔记内容，保持实例存活（切标签不丢 undo 栈）。
 // 同时负责图片附件：编辑器内存中一律 data URI 显示，落盘映射回 md 相对路径。
 import { useCallback, useEffect, useState } from "react";
@@ -16,6 +17,9 @@ export function NoteEditorPane({ tab }: { tab: NoteTab }) {
   const [data, setData] = useState<NoteData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const registerFlush = useNoteStore((s) => s.registerFlush);
+  const bindFlush = useCallback((flush: Parameters<typeof registerFlush>[1]) =>
+    registerFlush(tab.id, flush), [registerFlush, tab.id]);
+  const createdAt = useNoteStore(s => s.notesByNotebook[tab.notebook]?.find(n => n.fileName === tab.fileName)?.createdAt);
   const pendingReveal = useNoteStore((s) => s.pendingReveal);
   const setPendingReveal = useNoteStore((s) => s.setPendingReveal);
 
@@ -71,7 +75,11 @@ export function NoteEditorPane({ tab }: { tab: NoteTab }) {
     <TipTapEditor
       key={tab.id}
       initialContent={data.content}
-      onSave={(md) => api.saveNote(tab.notebook, tab.fileName, md)}
+      noteHeader={{ title: tab.title, notebook: tab.notebook, createdAt, manage: deleting => manageNote(tab, deleting) }}
+      onSave={async (md) => {
+        const updatedAt = await api.saveNote(tab.notebook, tab.fileName, md);
+        useNoteStore.getState().markSaved(tab, updatedAt);
+      }}
       onInsertImage={handleInsertImage}
       onPasteError={(msg) => useNoteStore.setState({ error: msg })}
       reveal={reveal}
@@ -92,7 +100,7 @@ export function NoteEditorPane({ tab }: { tab: NoteTab }) {
         if (!abs) return src;
         return absToRel(dirOf(data.absPath, data.absPath.includes("\\") ? "\\" : "/"), abs);
       }}
-      registerFlush={(flush) => registerFlush(tab.id, flush)}
+      registerFlush={bindFlush}
     />
   );
 }
