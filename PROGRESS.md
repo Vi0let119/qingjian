@@ -2,9 +2,9 @@
 
 > 完整实现计划见 [plan.md](./plan.md)。本文件记录**已完成/进行中/下一步**，供后续会话续接。
 
-## 工作区改动（2027-01-02，未发版：外观系统 + 保存/同步重构）
+## 当前状态（2027-01-02，v0.2.0 发布：外观系统 + 保存/同步重构）
 
-这轮改动在工作区完成并首次提交推送，版本号仍是 v0.1.10。详细设计见 [docs/architecture.md](./docs/architecture.md) 与 [docs/bubble-view.md](./docs/bubble-view.md)。
+这轮改动先以 `3e5f7c3` 提交推送，随后版本号从 0.1.10 升到 **0.2.0** 并发布（tag `v0.2.0`，安装包 `_0.2.0_x64-setup.exe`）。详细设计见 [docs/architecture.md](./docs/architecture.md) 与 [docs/bubble-view.md](./docs/bubble-view.md)。
 
 **✅ 外观系统**
 
@@ -36,7 +36,15 @@
 - `npm test`：**128 passed / 18 files**
 - `npm run build`：通过（tsc + vite，283 modules）
 - `cargo test --locked --manifest-path src-tauri/Cargo.toml`：**60 passed / 0 failed**
-- 未跑：`npm run build:preview` 与 `tests/windows/check-sync.ps1`（GUI 自动化脚本）。本轮未发版，GitHub Release 安装包仍是 v0.1.10。
+- 未跑：`npm run build:preview` 与 `tests/windows/check-sync.ps1`（GUI 自动化脚本，面向预览构建）。
+
+**打包与发布（v0.2.0）**
+
+- 版本号 `0.2.0` 四处一致：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`。
+- `npm run tauri build` 成功（release 编译 2m 37s，未改写图标）：`src-tauri/target/release/bundle/nsis/轻笺_0.2.0_x64-setup.exe`，2,345,707 字节，SHA-256 `83A219BC5FCA01102B6FBFDA2B4D7F182E92108E5C5DE15CE550107A91872CED`。
+- `qingjian.exe` 与安装包的 `FileVersion` / `ProductVersion` 均为 `0.2.0`，`ProductName` 为 `轻笺`。
+- 正式包实机冒烟（隔离 `APPDATA` 与 WebView 缓存，脚本 `verify/release-smoke.ps1` + `release-smoke.mjs`，位于已忽略的 `verify/`）：主窗口加载；数据落在隔离的 `轻笺` 目录且无预览版目录；默认竹青→纸笺（色差/标准），`--qj-body-size 18px`、`--qj-font-size 14px`、`--qj-fragment-size 16px`、`--qj-leading 1.8`；设置窗口 21 套预设且外观控件齐全；点墨夜只改草稿（推荐沉浸，主窗口仍 paper）；手选典藏并应用后主窗口为 `data-style=classic, data-edge=line, data-density=roomy`，`active.json` 的 `appearance` 为 `{style:"classic", edge:null, density:null,…}`（选风格时 edge/density 置空即跟随该风格推荐）；新建笔记输入后自动保存，磁盘正文与输入一致。全部通过，截图在 `verify/release-0.2.0-edc111c3bdae4c51a36491b099daefc0/shots/`。
+- 发版说明 `verify/release-notes-v0.2.0.md` 不入库（`chore: 发布说明不进仓库` 的约定）。
 
 ## ✅ 已修复（2026-11-20）：输入法候选窗跑到左上角 —— 根因是 wry 0.55.1 里的一行 MoveFocus
 
